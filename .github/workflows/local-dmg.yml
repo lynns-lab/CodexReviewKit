@@ -32,7 +32,7 @@ jobs:
     name: Local DMG integration (Xcode 27)
     runs-on: >-
       ${{ github.repository_id == '1244545898' && github.repository_owner_id == '350999201' &&
-          'xcode-runnerkit-pypi' || 'xcode-27' }}
+          'xcode-runnerkit-public' || 'xcode-27' }}
     timeout-minutes: 20
     steps:
       - name: Check out repository

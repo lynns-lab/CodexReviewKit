@@ -70,7 +70,7 @@ jobs:
   sign:
     name: Sign and Notarize DMG
     needs: [checks, build]
-    runs-on: xcode-runnerkit-release
+    runs-on: xcode-runnerkit-public
     permissions:
       contents: read
       id-token: write
@@ -141,7 +141,7 @@ jobs:
   publish:
     name: Upload Assets and Publish Release
     needs: [validate, sign]
-    runs-on: xcode-runnerkit-release
+    runs-on: xcode-runnerkit-public
     timeout-minutes: 10
     permissions:
       contents: write
