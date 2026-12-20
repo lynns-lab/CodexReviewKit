@@ -7,7 +7,7 @@ or newer and the Codex CLI.
 ## Quick start
 
 1. Download the signed and notarized DMG from the
-   [latest release](https://github.com/lynnswap/CodexReviewKit/releases/latest).
+   [latest release](https://github.com/lynns-lab/CodexReviewKit/releases/latest).
    Open the DMG, drag `CodexReviewMonitor.app` to Applications, and launch it.
 2. Sign in with ChatGPT, or choose **Sign in another way** to use an API key.
    ReviewMonitor uses `~/.codex_review` as its default Codex home.
@@ -47,6 +47,15 @@ or newer and the Codex CLI.
    find the job and `review_await` to continue waiting. If the app restarted
    and the job reports `previousProcessExit`, start a new review.
 
+## Review history
+
+ReviewMonitor saves results and findings on your Mac. After you relaunch
+the app, you can open completed reviews in the history. Live transcripts
+are available only while the app is running.
+
+See the [MCP reference](Docs/mcp.md) for the tools, response fields, and
+steps to reconnect to an interrupted review.
+
 ## Update Codex
 
 ReviewMonitor checks for updates at launch and every eight hours. To check
@@ -70,15 +79,12 @@ follow the manual update instructions in the app.
 
 ## Build from source
 
-Run this command from the repository root to create a local DMG in `dist/`.
-[Build requirements](Docs/releases.md#local-builds)
+On an Apple silicon Mac with Xcode 26.4 or later and Python 3.10 or later,
+run this command from the repository root to create a DMG in `dist/`.
 
 ```bash
 python3 scripts/build_review_monitor.py
 ```
 
-## Documentation
-
-- [Architecture](Docs/architecture.md)
-- [MCP reference](Docs/mcp.md)
-- [Release and build guide](Docs/releases.md)
+The script uses ad hoc signing by default. To sign with a local identity,
+pass `--signing-identity "Apple Development: Developer Name (TEAMID)"`.
