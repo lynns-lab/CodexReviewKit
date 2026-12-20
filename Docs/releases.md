@@ -48,11 +48,12 @@ version (`v1.2.3-beta.1` becomes `1.2.3`). The run number sets the build version
 
 ## Self-hosted runners
 
-This repository uses disposable XcodeHomeCloud VMs. Keep at least one
-runner with an updated guest and the following
+Every job in this repository runs on a fresh XcodeHomeCloud VM with the
+`xcode-runnerkit-public` label. Use the same release-capable guest template
+on every runner that serves this repository. Install the following
 [network policy](https://github.com/lynns-lab/XcodeHomeCloud/blob/main/Documentation/NativeHost.md#opt-in-to-package-downloads-and-release-jobs)
 in `~/Library/Application Support/XcodeRunnerKit/PublicVM/Network/1244545898.json`
-on the runner Mac.
+on each runner Mac.
 
 ```json
 {
@@ -66,10 +67,10 @@ on the runner Mac.
 }
 ```
 
-DMG builds and signing tests use `xcode-runnerkit-pypi`. The signing and
-publication jobs each request a fresh `xcode-runnerkit-release` VM and
-authorize their own network access with GitHub OIDC. Only the signing job
-uses the protected environment. A queued job needs a runner with its label.
+DMG builds and signing tests download pinned packages from PyPI. The signing
+and publication jobs authorize their own network access with GitHub OIDC.
+Only the signing job uses the protected environment. Keep signing keys in
+GitHub and out of the template.
 
 When updating the Python version in `scripts/install-ci-python.sh`, verify the
 macOS arm64 archive with `gh attestation verify ARCHIVE -R astral-sh/python-build-standalone`.
