@@ -13,6 +13,9 @@ on:
         type: string
   workflow_call:
     inputs:
+      verify_only:
+        type: boolean
+        default: false
       version:
         required: true
         type: string
@@ -28,7 +31,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-build-${{ github.workflow }}-${{ github.ref }}
+  group: release-build-${{ github.workflow }}-${{ inputs.verify_only && 'verify' || github.ref }}
   cancel-in-progress: false
 
 jobs:
