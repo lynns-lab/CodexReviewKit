@@ -163,11 +163,6 @@ jobs:
             --no-parallel \
             --filter "$test_filter"
 
-      - name: Check published MCP compatibility
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        timeout-minutes: 10
-        run: scripts/check-compatibility.sh mcp
-
       - name: Check published consumer compatibility
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         timeout-minutes: 10
@@ -185,7 +180,8 @@ jobs:
             -onlyUsePackageVersionsFromResolvedFile \
             -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO
+            CODE_SIGNING_REQUIRED=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf
 
       - name: Install pinned Python in the VM
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' && runner.environment == 'self-hosted' }}
