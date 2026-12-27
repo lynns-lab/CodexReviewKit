@@ -8,7 +8,7 @@ let package = Package(
         .macOS(.v26),
     ],
     dependencies: [
-        .package(path: "../.."),
+        .package(name: "CodexReviewKit", path: "../.."),
     ],
     targets: [
         .executableTarget(
