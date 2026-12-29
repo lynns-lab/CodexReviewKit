@@ -79,7 +79,7 @@ follow the manual update instructions in the app.
 
 ## Build from source
 
-On an Apple silicon Mac with Xcode 26.4 or later and Python 3.10 or later,
+On an Apple silicon Mac with Xcode 27 or later and Python 3.10 or later,
 run this command from the repository root to create a DMG in `dist/`.
 
 ```bash

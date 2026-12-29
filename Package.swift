@@ -1,4 +1,4 @@
-// swift-tools-version: 6.3
+// swift-tools-version: 6.4
 
 import PackageDescription
 
@@ -28,7 +28,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "1.0.0"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.104.0"),
-        .package(url: "https://github.com/lynnswap/ObservationBridge.git", .upToNextMinor(from: "0.15.17")),
+        .package(url: "https://github.com/lynnswap/ObservationBridge.git", .upToNextMinor(from: "0.17.3")),
         .package(url: "https://github.com/pointfreeco/sqlite-data.git", exact: "1.12.1"),
     ],
     targets: [
