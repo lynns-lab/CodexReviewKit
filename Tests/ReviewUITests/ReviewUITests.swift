@@ -3272,6 +3272,40 @@ struct ReviewUITests {
         #expect(window.subtitle == "2 workspaces")
     }
 
+    @Test func workspaceFindingsKeepNewWorktreeWhenPreviousObservationFinishes() async throws {
+        let main = CodexReviewWorkspace(cwd: "/tmp/repo")
+        let linked = CodexReviewWorkspace(cwd: "/tmp/linked")
+        let job = makeJob(
+            cwd: linked.cwd,
+            status: .succeeded,
+            targetSummary: "Linked worktree",
+            reviewResult: .init(
+                state: .hasFindings,
+                findingCount: 1,
+                findings: [.init(title: "New finding", body: "Check this change.", priority: 1, location: nil, rawText: "")],
+                source: .parsedFinalReviewText
+            )
+        )
+        let store = CodexReviewStore.makePreviewStore()
+        store.loadForTesting(serverState: .running, workspaces: [main])
+        let uiState = ReviewMonitorUIState(auth: store.auth)
+        var section = ReviewMonitorWorkspaceSectionSelection(id: "repo", title: "Repo", workspaceCWDs: [main.cwd])
+        uiState.selection = .workspaceSection(section)
+        let transport = ReviewMonitorTransportViewController(store: store, uiState: uiState)
+        transport.loadViewIfNeeded()
+        let original = try await observedValues(from: transport.selectedWorkspaceFindingsObservationForTesting) {
+            transport.workspaceFindingSnapshotForTesting.isShowingNoFindingsState
+        }
+        #expect(await original.waitUntilValue(true))
+
+        section.workspaceCWDs.append(linked.cwd)
+        uiState.selection = .workspaceSection(section)
+        store.loadForTesting(serverState: .running, workspaces: [main, linked], jobs: [job])
+        try await waitForCondition { !original.isActive }
+
+        #expect(transport.workspaceFindingSnapshotForTesting.text.contains("New finding"))
+    }
+
     @Test func workspaceSectionSelectionShrinksWhenLinkedWorktreeLeaves() async throws {
         let fixture = try makeLinkedWorktreeFixtureForTesting(repositoryName: "CodexReviewKit")
         defer {

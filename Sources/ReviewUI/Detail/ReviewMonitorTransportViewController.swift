@@ -204,7 +204,7 @@ final class ReviewMonitorTransportViewController: NSViewController {
     private func bindWorkspaceSectionObservation(_ section: ReviewMonitorWorkspaceSectionSelection) {
         selectedWorkspaceFindingsObservation = withPortableContinuousObservation { [weak self] _ in
             guard let self,
-                  self.boundWorkspaceSection?.id == section.id
+                  self.boundWorkspaceSection == section
             else {
                 return
             }

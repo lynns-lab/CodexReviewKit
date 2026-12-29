@@ -254,7 +254,6 @@ final class ReviewMonitorSidebarViewController: NSViewController, NSOutlineViewD
 
     private var sidebarKindObservation: PortableObservationTracking.Token?
     private var sidebarTopologyObservation: PortableObservationTracking.Token?
-    private var sidebarFilterObservation: PortableObservationTracking.Token?
     private var workspacePresentationsByCWD: [String: ReviewMonitorWorkspacePresentation] = [:]
     private var workspaceSectionsByID: [String: SidebarWorkspaceSection] = [:]
     private var currentRootTopologies: [SidebarRootTopology] = []
@@ -284,7 +283,6 @@ final class ReviewMonitorSidebarViewController: NSViewController, NSOutlineViewD
     isolated deinit {
         sidebarKindObservation?.cancel()
         sidebarTopologyObservation?.cancel()
-        sidebarFilterObservation?.cancel()
         for task in historyActionTasks.values {
             task.cancel()
         }
@@ -391,7 +389,6 @@ final class ReviewMonitorSidebarViewController: NSViewController, NSOutlineViewD
     private func bindObservation() {
         sidebarKindObservation?.cancel()
         sidebarTopologyObservation?.cancel()
-        sidebarFilterObservation?.cancel()
 
         sidebarKindObservation = withPortableContinuousObservation { [weak self, uiState, store] _ in
             let sidebarSelection = uiState.sidebarSelection
@@ -409,49 +406,15 @@ final class ReviewMonitorSidebarViewController: NSViewController, NSOutlineViewD
             ))
         }
 
-        let initialFilter = uiState.sidebarJobFilter
-        let initialSortOrder = uiState.sidebarWorkspaceSortOrder
-        sidebarFilterObservation = withPortableContinuousObservation { [weak self, uiState] event in
-            let filter = uiState.sidebarJobFilter
-            let sortOrder = uiState.sidebarWorkspaceSortOrder
-            guard event.kind != .initial else {
-                return
-            }
-            let animatedInitialDelivery = true
-            Task { @MainActor [weak self] in
-                self?.bindSidebarStoreTopologyObservation(
-                    filter: filter,
-                    sortOrder: sortOrder,
-                    animatedInitialDelivery: animatedInitialDelivery
-                )
-            }
-        }
-        bindSidebarStoreTopologyObservation(
-            filter: initialFilter,
-            sortOrder: initialSortOrder,
-            animatedInitialDelivery: false
-        )
-    }
-
-    private func bindSidebarStoreTopologyObservation(
-        filter: SidebarJobFilter,
-        sortOrder: SidebarWorkspaceSortOrder,
-        animatedInitialDelivery: Bool
-    ) {
-        sidebarTopologyObservation?.cancel()
-        sidebarTopologyObservation = withPortableContinuousObservation { [weak self] event in
+        sidebarTopologyObservation = withPortableContinuousObservation { [weak self, uiState] event in
             guard let self else {
                 return
             }
             let rootTopologies = self.sidebarRootTopologies(
-                filter: filter,
-                sortOrder: sortOrder
+                filter: uiState.sidebarJobFilter,
+                sortOrder: uiState.sidebarWorkspaceSortOrder
             )
-            let animated = event.kind == .initial ? animatedInitialDelivery : true
-            self.applySidebarTopology(
-                rootTopologies,
-                animated: animated
-            )
+            self.applySidebarTopology(rootTopologies, animated: event.kind != .initial)
         }
     }
 
@@ -2098,10 +2061,6 @@ extension ReviewMonitorSidebarViewController {
 
     var sidebarTopologyObservationForTesting: PortableObservationTracking.Token? {
         sidebarTopologyObservation
-    }
-
-    var sidebarFilterObservationForTesting: PortableObservationTracking.Token? {
-        sidebarFilterObservation
     }
 
     var sidebarKindForTesting: SidebarKind {
