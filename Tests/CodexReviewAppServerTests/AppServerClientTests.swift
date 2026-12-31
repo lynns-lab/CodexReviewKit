@@ -2789,17 +2789,17 @@ struct AppServerClientTests {
         try await enqueueInitialize(transport)
         try await transport.enqueue(AppServerAPI.Thread.Start.Response(threadID: "thread-1"), for: "thread/start")
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn-1"), for: "turn/start")
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport))
-
         var model = makeModelCatalogItem(model: "gpt-5.5")
         model.supportedCyberAccessPrograms = [.standard, .daybreakBlue]
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewModel: { [model] name in
+            name == model.model ? model : nil
+        })
         let run = try await backend.startReview(.init(
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
             model: "gpt-5.5",
-            daybreak: false,
-            models: [model]
+            daybreak: false
         ), admission: ReviewStartAdmission())
 
         let threadStart = try #require(await transport.recordedRequests().first { $0.method == "thread/start" })
@@ -2817,15 +2817,18 @@ struct AppServerClientTests {
         try await enqueueInitialize(transport)
         try await transport.enqueue(AppServerAPI.Thread.Start.Response(threadID: "thread", model: "resolved"), for: "thread/start")
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn"), for: "turn/start")
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport))
         var requested = makeModelCatalogItem(model: "requested")
         requested.supportedCyberAccessPrograms = [.standard, .daybreakBlue]
         var resolved = makeModelCatalogItem(model: "resolved")
         resolved.supportedCyberAccessPrograms = [.standard, .daybreakRed]
+        let backend = AppServerCodexReviewBackend(
+            client: .init(transport: transport),
+            reviewModel: { [requested, resolved] name in [requested, resolved].first { $0.model == name } }
+        )
 
         _ = try await backend.startReview(.init(
             jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
-            model: requested.model, daybreak: true, models: [requested, resolved]
+            model: requested.model, daybreak: true
         ), admission: ReviewStartAdmission())
 
         let turn = try #require(await transport.recordedRequests().first { $0.method == "turn/start" })
@@ -3838,7 +3841,11 @@ struct AppServerClientTests {
         try await transport.enqueue(EmptyResponse(), for: "turn/interrupt")
         await transport.enqueueRawResponse(Data(#"{"model":"resumed"}"#.utf8), for: "thread/resume")
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn-2"), for: "turn/start")
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport))
+        var model = makeModelCatalogItem(model: "resumed")
+        model.supportedCyberAccessPrograms = [.daybreakRed]
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewModel: { [model] name in
+            name == model.model ? model : nil
+        })
         let run = CodexReviewBackendModel.Review.Run(
             threadID: "thread-1",
             turnID: "turn-1",
@@ -3846,8 +3853,6 @@ struct AppServerClientTests {
             model: "gpt-5"
         )
 
-        var model = makeModelCatalogItem(model: "resumed")
-        model.supportedCyberAccessPrograms = [.daybreakRed]
         let recovered = try await backend.resumeTypedReviewRecovery(
             run,
             request: .init(
@@ -3855,8 +3860,7 @@ struct AppServerClientTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .baseBranch("main")),
                 model: "gpt-5",
-                daybreak: true,
-                models: [model]
+                daybreak: true
             ),
             reason: .init(
                 message: "Network unavailable; waiting to reconnect.",

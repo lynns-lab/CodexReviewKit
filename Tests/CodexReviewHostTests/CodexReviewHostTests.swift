@@ -473,18 +473,28 @@ struct CodexReviewHostTests {
         await rateLimits.open()
         await store.waitForLiveAuthNotificationCompletionForTesting(change)
         #expect(store.settings.effectiveCyberAccessProgram == nil)
+        let thread = AsyncGate()
+        await transport.holdNext(method: "thread/start", gate: thread)
         try await enqueueLiveRouteReviewStartResponses(transport, threadID: "thread", turnID: "turn")
         try await enqueueReviewCleanupResponses(transport)
         let review = try await store.startReview(
             sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
         )
         await gate.open()
+        await transport.waitForActiveRequests(method: "thread/start")
+        #expect(store.settings.effectiveCyberAccessProgram == .daybreakBlue)
+        await enqueueSignedInModelCatalog(transport, program: "daybreakRed")
+        let eligibility = try await transport.emitServerNotification(
+            method: "model/list/changed", params: ["modelProvider": "openai"]
+        )
+        await store.waitForLiveAuthNotificationCompletionForTesting(eligibility)
+        await thread.open()
         try #require(await StoreSnapshotProbe(store: store).waitUntil {
             $0.job(review.jobID)?.activeRun?.turnID == "turn"
         } != nil)
         let turn = try #require(await transport.recordedRequests().first { $0.method == "turn/start" })
         let params = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params)
-        #expect(params.cyberAccessProgram == .daybreakBlue)
+        #expect(params.cyberAccessProgram == .daybreakRed)
         try await emitInterruptedTurn(transport, threadID: "thread", turnID: "turn", message: "Finished test")
         _ = try await store.awaitReview(sessionID: "client", jobID: review.jobID, timeout: .seconds(2))
 
@@ -502,12 +512,35 @@ struct CodexReviewHostTests {
         })
         #expect(store.settings.lastErrorMessage == nil)
 
+        let pending = AsyncGate()
+        await transport.holdNext(method: "model/list", gate: pending)
+        await enqueueSignedInModelCatalog(transport)
+        store.requestModelCatalogRefresh()
+        await transport.waitForActiveRequests(method: "model/list")
         await transport.enqueueFailure(.responseError(code: -32603, message: "Account unavailable"), for: "account/read")
         let unavailable = try await transport.emitServerNotification(method: "account/updated", params: EmptyResponse())
         await store.waitForLiveAuthNotificationCompletionForTesting(unavailable)
+        await pending.open()
+        try #require(await waitUntil(timeout: .seconds(2)) { !store.isRefreshingModelCatalog })
         #expect(store.settings.effectiveCyberAccessProgram == nil)
-        #expect(store.settings.lastErrorMessage != nil)
-        #expect(!store.isRefreshingModelCatalog)
+        #expect(store.settings.lastErrorMessage?.contains("Account unavailable") == true)
+
+        for (plan, program) in [("pro", "daybreakBlue"), ("plus", "daybreakRed")] {
+            try await transport.enqueue(
+                AppServerAPI.Account.Read.Response(account: .chatGPT(email: "other@example.com", planType: plan)),
+                for: "account/read"
+            )
+            try await transport.enqueue(
+                AppServerAPI.Account.RateLimits.Response(rateLimits: .init(limitID: "codex")),
+                for: "account/rateLimits/read"
+            )
+            await enqueueSignedInModelCatalog(transport, program: program)
+            let update = try await transport.emitServerNotification(method: "account/updated", params: EmptyResponse())
+            await store.waitForLiveAuthNotificationCompletionForTesting(update)
+            try #require(await waitUntil(timeout: .seconds(2)) { !store.isRefreshingModelCatalog })
+            #expect(store.settings.effectiveCyberAccessProgram?.rawValue == program)
+            #expect(store.settings.lastErrorMessage == nil)
+        }
         await store.stop()
     }
 

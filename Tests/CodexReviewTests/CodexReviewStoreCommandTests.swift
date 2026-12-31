@@ -1592,7 +1592,7 @@ struct CodexReviewStoreCommandTests {
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             #expect(await backend.recordedCommands().contains { command in
                 guard case .resumeReviewRecoveryHandoff(_, let request) = command else { return false }
-                return request.cyberAccessProgram() == .daybreakRed
+                return request.model == "gpt-5" && request.daybreak == true
             })
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
             await backend.yield(

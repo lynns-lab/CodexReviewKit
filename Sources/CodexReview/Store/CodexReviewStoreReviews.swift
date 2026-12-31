@@ -180,9 +180,14 @@ extension CodexReviewStore {
         }
     }
 
-    private func waitForModelCatalogIfNeeded(_ start: QueuedReviewStart) async throws {
+    package func reviewModel(named model: String) async throws -> CodexReviewSettings.ModelCatalogItem? {
+        try await waitForModelCatalog()
+        return settings.models.first { $0.model == model }
+    }
+
+    private func waitForModelCatalog(ifNeeded needsCatalog: Bool = true) async throws {
         // Eligibility can change while saving the execution start or waiting to recover a turn.
-        if start.daybreak != nil, isRefreshingModelCatalog {
+        if needsCatalog, isRefreshingModelCatalog {
             for await _ in Observations({ self.isRefreshingModelCatalog }) {
                 if !isRefreshingModelCatalog || Task.isCancelled { break }
             }
@@ -200,8 +205,7 @@ extension CodexReviewStore {
             sessionID: job.sessionID,
             request: start.request,
             model: model,
-            daybreak: start.daybreak,
-            models: settings.models
+            daybreak: start.daybreak
         )
     }
 
@@ -242,7 +246,7 @@ extension CodexReviewStore {
         var unpublishedAttempt: StoreReviewActiveAttempt?
         var cleanupCancellationRequest: ReviewCancellationRequestReceipt?
         do {
-            try await waitForModelCatalogIfNeeded(start)
+            try await waitForModelCatalog(ifNeeded: start.daybreak != nil)
             guard !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
             let request = reviewStartRequest(for: job, start: start, model: start.model)
             let backendAttempt = try await backend.startReview(
@@ -1865,7 +1869,7 @@ extension CodexReviewStore {
     ) async throws -> Int? {
         guard recoveryState.isReadyToStageRecovery else { return nil }
         repeat {
-            try await waitForModelCatalogIfNeeded(start)
+            try await waitForModelCatalog(ifNeeded: start.daybreak != nil)
             guard await inputs.networkStatusTracker.currentStatus() == .satisfied else { return nil }
         } while start.daybreak != nil && isRefreshingModelCatalog
         guard case .running(let destinationGeneration, _, _) = runtimeState else { return nil }

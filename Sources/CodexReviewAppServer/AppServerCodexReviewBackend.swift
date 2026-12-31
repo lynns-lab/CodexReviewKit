@@ -263,7 +263,10 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
 
     private static let reviewPermissionProfileID = ":danger-full-access"
 
+    package typealias ReviewModelLookup = @MainActor @Sendable (String) async throws -> CodexReviewSettings.ModelCatalogItem?
+
     private let client: AppServerClient
+    private let reviewModel: ReviewModelLookup
     private let threadStartPermissionStrategy: AppServerAPI.Thread.Start.PermissionStrategy
     private let ingestionDiagnosticRecorder: any ReviewIngestionDiagnosticRecording
     private let cleanupRequestTimeout: Duration
@@ -295,12 +298,14 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
 
     package init(
         client: AppServerClient,
+        reviewModel: @escaping ReviewModelLookup = { _ in nil },
         threadStartPermissionStrategy: AppServerAPI.Thread.Start.PermissionStrategy = .modernPermissions,
         ingestionDiagnosticRecorder: any ReviewIngestionDiagnosticRecording = OSLogReviewIngestionDiagnosticRecorder(),
         cleanupRequestTimeout: Duration = .seconds(30),
         cleanupRequestSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.client = client
+        self.reviewModel = reviewModel
         self.threadStartPermissionStrategy = threadStartPermissionStrategy
         self.ingestionDiagnosticRecorder = ingestionDiagnosticRecorder
         self.cleanupRequestTimeout = cleanupRequestTimeout
@@ -515,8 +520,10 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             reviewThreadID: thread.threadID,
             model: thread.model ?? request.model
         )
+        let program: CodexReviewSettings.CyberAccessProgram?
         do {
             try await admission.recordPreparedThread(provisionalRun)
+            program = try await cyberAccessProgram(model: provisionalRun.model, daybreak: request.daybreak)
             try await admission.admitReviewStartDispatch(for: provisionalRun)
         } catch {
             let primaryDescription = error.localizedDescription
@@ -549,7 +556,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         do {
             review = try await startReviewTurn(
                 threadID: thread.threadID,
-                request: request,
+                cwd: request.request.cwd,
+                program: program,
                 invocation: invocation,
                 provisionalRun: provisionalRun,
                 admission: admission
@@ -614,9 +622,15 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         return await session.attempt()
     }
 
+    private func cyberAccessProgram(model: String?, daybreak: Bool?) async throws -> CodexReviewSettings.CyberAccessProgram? {
+        guard let model, let daybreak else { return nil }
+        return try await reviewModel(model)?.cyberAccessProgram(daybreak: daybreak)
+    }
+
     private func startReviewTurn(
         threadID: String,
-        request: CodexReviewBackendModel.Review.Start,
+        cwd: String,
+        program: CodexReviewSettings.CyberAccessProgram?,
         invocation: AppServerReviewTurnInvocation,
         provisionalRun: CodexReviewBackendModel.Review.Run,
         admission: ReviewStartAdmission
@@ -625,8 +639,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             AppServerAPI.Turn.Start.Request(params: .init(
                 threadID: threadID,
                 input: invocation.input,
-                cwd: request.request.cwd,
-                cyberAccessProgram: request.cyberAccessProgram(for: provisionalRun.model)
+                cwd: cwd,
+                cyberAccessProgram: program
             )),
             overloadRetryAdmission: { event in
                 switch event {
@@ -721,6 +735,10 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         _ request: AppServerAPI.Thread.Start.Request,
         admission: ReviewStartAdmission
     ) async throws -> AppServerAPI.Thread.Start.Response {
+        var request = request
+        request.params.daybreakEnabled = try await cyberAccessProgram(
+            model: request.params.model, daybreak: request.params.daybreakEnabled
+        )?.isDaybreak
         try await admission.admitThreadStartDispatch()
         do {
             return try await client.sendStartRequest(request, overloadRetryAdmission: { event in
@@ -750,7 +768,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         .init(
             cwd: request.request.cwd,
             model: request.model,
-            daybreakEnabled: request.cyberAccessProgram()?.isDaybreak,
+            daybreakEnabled: request.daybreak,
             ephemeral: false,
             approvalPolicy: "never",
             permissions: permissions,
@@ -763,7 +781,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         .init(
             cwd: request.request.cwd,
             model: request.model,
-            daybreakEnabled: request.cyberAccessProgram()?.isDaybreak,
+            daybreakEnabled: request.daybreak,
             ephemeral: false,
             approvalPolicy: "never",
             sandbox: "danger-full-access",
@@ -1097,6 +1115,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             model: resumed.model ?? interruptedRun.model ?? request.model
         )
         try await admission.recordPreparedRecoveryRun(provisionalRun)
+        let program = try await cyberAccessProgram(model: provisionalRun.model, daybreak: request.daybreak)
         try await admission.admitReviewStartDispatch(for: provisionalRun)
 
         let session = AppServerReviewEventSession(
@@ -1116,7 +1135,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         do {
             review = try await startReviewTurn(
                 threadID: token.resumeThreadID,
-                request: request,
+                cwd: request.request.cwd,
+                program: program,
                 invocation: invocation,
                 provisionalRun: provisionalRun,
                 admission: admission

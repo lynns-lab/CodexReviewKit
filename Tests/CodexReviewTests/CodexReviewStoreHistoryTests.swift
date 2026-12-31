@@ -156,7 +156,7 @@ struct CodexReviewStoreHistoryTests {
         let commands = await backend.recordedCommands()
         #expect(commands.contains { command in
             guard case .startReview(let start) = command else { return false }
-            return start.cyberAccessProgram() == .daybreakRed
+            return start.model == "model" && start.daybreak == true
         })
     }
 

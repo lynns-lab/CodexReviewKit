@@ -79,6 +79,10 @@ package final class CodexReviewSettingsService {
         var isRefresh: Bool {
             if case .refresh = self { true } else { false }
         }
+
+        var changesModel: Bool {
+            if case .model = self { true } else { false }
+        }
     }
 
     private struct QueuedIntent {
@@ -662,9 +666,10 @@ package final class CodexReviewSettingsService {
                 return nil
             }
             retainedSelectionIntents.append(contentsOf: selectionIntents)
-            // Only a runtime cutover needs to replay earlier overrides against a later model.
+            // Keep validating queued options against the new model without replaying saved edits.
             let edits = retainingFailedIntents ? retainedSelectionIntents : selectionIntents
-            if let error = await persistSelectionIntents(edits) {
+            let revalidate = retainedSelectionIntents.contains { $0.requiresCatalogRevalidation || $0.intent.changesModel }
+            if let error = await persistSelectionIntents(edits, revalidate: revalidate) {
                 if retainingFailedIntents {
                     queuedIntents.insert(contentsOf: retainedSelectionIntents, at: 0)
                     return error
@@ -700,7 +705,7 @@ package final class CodexReviewSettingsService {
         }
     }
 
-    private func persistSelectionIntents(_ intents: [QueuedIntent]) async -> (any Error)? {
+    private func persistSelectionIntents(_ intents: [QueuedIntent], revalidate: Bool) async -> (any Error)? {
         guard let settingsStore else {
             return RuntimeCutoverError.settingsStoreUnavailable
         }
@@ -708,7 +713,7 @@ package final class CodexReviewSettingsService {
         let previous = lastPersistedSelection
         let candidate = composedSelection(
             from: intents.map(\.intent),
-            revalidate: intents.contains(where: \.requiresCatalogRevalidation),
+            revalidate: revalidate,
             baseline: previous,
             settingsStore: settingsStore
         )

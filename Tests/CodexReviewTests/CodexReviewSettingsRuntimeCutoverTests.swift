@@ -6,6 +6,33 @@ import CodexReviewTesting
 @Suite("settings runtime cutover", .serialized)
 @MainActor
 struct CodexReviewSettingsRuntimeCutoverTests {
+    @Test func editsQueuedDuringAModelWriteUseTheNewModelsOptions() async throws {
+        let initial = settingsSnapshot(model: "original", models: [
+            model("original", reasoning: [.high], tiers: [.fast]),
+            model("next", reasoning: [.medium], tiers: []),
+        ])
+        let backend = FakeCodexReviewBackend(settings: initial)
+        let store = makeStore(initial: initial, backend: backend)
+        let gate = AsyncGate()
+        await backend.holdNextSettingsUpdate(with: gate)
+        let change = Task { await store.updateSettingsModel("next") }
+        await backend.waitForSettingsUpdate()
+        await store.updateSettingsReasoningEffort(.high)
+        await store.updateSettingsServiceTier(.fast)
+        await store.updateSettingsDaybreak(true)
+        await gate.open()
+        await change.value
+
+        let saved = await backend.settingsSnapshot()
+        #expect(saved.model == "next")
+        #expect(saved.reasoningEffort == nil)
+        #expect(saved.serviceTier == nil)
+        #expect(saved.daybreak == true)
+        #expect(await backend.recordedCommands().filter(\.isSettingsWrite) == [
+            .applySettings([.model("next")]), .applySettings([.daybreak(true)]),
+        ])
+    }
+
     @Test func cutoverDrainsAdmittedWriteAndReplaysDeferredEditAndRefresh() async throws {
         let initial = settingsSnapshot(model: "initial-model")
         let backend = FakeCodexReviewBackend(settings: initial)
