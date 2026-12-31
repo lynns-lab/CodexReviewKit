@@ -120,7 +120,8 @@ package actor AppServerClient {
 
     package func sendStartRequest<Request: AppServerAPI.Request, Context: Sendable>(
         _ request: Request,
-        prepareForDispatch: @escaping @Sendable (Request.Params) async throws -> (Request.Params, Context),
+        initialContext: Context,
+        prepareForDispatch: @escaping @Sendable (Request.Params, Context) async throws -> (Request.Params, Context),
         onOverload: @escaping @Sendable (JSONRPC.Error) async throws -> Void
     ) async throws -> (response: Request.Response, context: Context) {
         try await performSend(
@@ -129,6 +130,7 @@ package actor AppServerClient {
             responseType: Request.Response.self,
             scope: request.scope,
             failureKind: .start,
+            initialContext: initialContext,
             prepareForDispatch: prepareForDispatch,
             onOverload: onOverload
         )
@@ -143,7 +145,8 @@ package actor AppServerClient {
             responseType: Request.Response.self,
             scope: request.scope,
             failureKind: .cleanup,
-            prepareForDispatch: { ($0, ()) }
+            initialContext: (),
+            prepareForDispatch: { ($0, $1) }
         ).response
     }
 
@@ -159,7 +162,8 @@ package actor AppServerClient {
             responseType: responseType,
             scope: scope,
             failureKind: .none,
-            prepareForDispatch: { ($0, ()) }
+            initialContext: (),
+            prepareForDispatch: { ($0, $1) }
         ).response
     }
 
@@ -169,13 +173,16 @@ package actor AppServerClient {
         responseType: Response.Type,
         scope: AppServerAPI.RequestScope?,
         failureKind: FailureKind,
-        prepareForDispatch: @escaping @Sendable (Params) async throws -> (Params, Context),
+        initialContext: Context,
+        prepareForDispatch: @escaping @Sendable (Params, Context) async throws -> (Params, Context),
         onOverload: (@Sendable (JSONRPC.Error) async throws -> Void)? = nil
     ) async throws -> (response: Response, context: Context) {
         try await serializer.run(scope: scope) { [transport, encoder, decoder, self] in
             var retryAttempt = 0
+            var context = initialContext
             while true {
-                let (dispatchParams, context) = try await prepareForDispatch(params)
+                let dispatchParams: Params
+                (dispatchParams, context) = try await prepareForDispatch(params, context)
                 let encodedParams = try encoder.encode(dispatchParams)
                 let requestID = await self.allocateRequestID()
                 // Request params can contain credentials, including account/login/start API keys.

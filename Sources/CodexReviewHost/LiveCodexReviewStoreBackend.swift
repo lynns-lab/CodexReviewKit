@@ -1051,9 +1051,9 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             executable = try await resolveExecutable()
         }
         try Task.checkCancellation()
-        let runtime = try await appServerRuntimeFactory(home, executable.url) { [weak self] in
+        let runtime = try await appServerRuntimeFactory(home, executable.url) { [weak self] implicitModelJobID in
             guard let store = self?.attachedStore else { throw CancellationError() }
-            return try await store.reviewCatalog()
+            return try await store.reviewCatalog(resolvingDefaultFor: implicitModelJobID)
         }
         return (runtime, executable)
     }

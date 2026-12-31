@@ -180,9 +180,21 @@ extension CodexReviewStore {
         }
     }
 
-    package func reviewCatalog() async throws -> (revision: UUID?, snapshot: CodexReviewSettings.Snapshot) {
-        try await waitForModelCatalog()
-        return (modelCatalogRevision, backend.currentSettingsSnapshot)
+    package func reviewCatalog(
+        resolvingDefaultFor jobID: String? = nil
+    ) async throws -> (revision: UUID?, snapshot: CodexReviewSettings.Snapshot) {
+        // Recheck the default after each history write and before each dispatch.
+        // A retry still belongs to the same execution, including its start time.
+        while true {
+            try await waitForModelCatalog()
+            let catalog = (revision: modelCatalogRevision, snapshot: backend.currentSettingsSnapshot)
+            guard let jobID else { return catalog }
+            guard let job = job(id: jobID), !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
+            let model = catalog.snapshot.catalogDefaultModel
+            guard job.core.run.model != model, let startedAt = job.core.lifecycle.startedAt else { return catalog }
+            job.core.run.model = model
+            try await persistReviewExecutionStart(id: job.id, model: model, at: startedAt)
+        }
     }
 
     private func waitForModelCatalog(ifNeeded needsCatalog: Bool = true) async throws {
@@ -205,6 +217,7 @@ extension CodexReviewStore {
             sessionID: job.sessionID,
             request: start.request,
             model: model,
+            usesCatalogDefault: start.selection.usesCatalogDefault,
             daybreak: start.daybreak
         )
     }
@@ -246,16 +259,12 @@ extension CodexReviewStore {
         var unpublishedAttempt: StoreReviewActiveAttempt?
         var cleanupCancellationRequest: ReviewCancellationRequestReceipt?
         do {
-            // The account can change during the history write. Keep the same
-            // execution timestamp if the new catalog changes the default.
-            while true {
+            if start.selection.usesCatalogDefault {
+                _ = try await reviewCatalog(resolvingDefaultFor: jobID)
+            } else {
                 try await waitForModelCatalog(ifNeeded: start.selection.needsModelCatalog)
-                guard !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
-                let model = start.selection.model(in: backend.currentSettingsSnapshot)
-                guard model != job.core.run.model, let startedAt = job.core.lifecycle.startedAt else { break }
-                job.core.run.model = model
-                try await persistReviewExecutionStart(id: job.id, model: model, at: startedAt)
             }
+            guard !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
             let request = reviewStartRequest(for: job, start: start, model: job.core.run.model)
             let backendAttempt = try await backend.startReview(
                 request,

@@ -133,6 +133,7 @@ struct Start: Equatable, Sendable {
     package var sessionID: String
     package var request: CodexReviewAPI.Start.Request
     package var model: String?
+    package let usesCatalogDefault: Bool
     package let daybreak: Bool?
 
     package init(
@@ -140,12 +141,14 @@ struct Start: Equatable, Sendable {
         sessionID: String,
         request: CodexReviewAPI.Start.Request,
         model: String? = nil,
+        usesCatalogDefault: Bool = false,
         daybreak: Bool? = nil
     ) {
         self.jobID = jobID
         self.sessionID = sessionID
         self.request = request
         self.model = model
+        self.usesCatalogDefault = usesCatalogDefault
         self.daybreak = daybreak
     }
 }

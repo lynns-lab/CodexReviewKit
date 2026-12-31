@@ -2323,36 +2323,39 @@ struct AppServerClientTests {
         #expect(methods.contains("thread/delete"))
     }
 
-    @Test @MainActor func overloadRetriesUseTheCurrentModelPrograms() async throws {
+    @Test(arguments: [false, true])
+    @MainActor func overloadRetriesUseTheCurrentModelPrograms(useDefault: Bool) async throws {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)
         await transport.enqueueFailure(.responseError(code: -32001, message: "Overloaded"), for: "thread/start")
         try await transport.enqueue(AppServerAPI.Thread.Start.Response(threadID: "thread"), for: "thread/start")
         await transport.enqueueFailure(.responseError(code: -32001, message: "Overloaded"), for: "turn/start")
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn"), for: "turn/start")
-        let settings = SettingsStore(snapshot: .init(model: "model", models: [makeModelCatalogItem(model: "model")]))
+        let initialModel = useDefault ? "old" : "model"
+        let settings = SettingsStore(snapshot: .init(models: [makeModelCatalogItem(model: initialModel, isDefault: true)]))
         let client = AppServerClient(transport: transport, retrySleep: { _ in
             await MainActor.run {
-                var model = makeModelCatalogItem(model: "model")
+                var model = makeModelCatalogItem(model: "model", isDefault: true)
                 model.supportedCyberAccessPrograms = settings.effectiveModelItem?.daybreakProgram == nil
                     ? [.daybreakBlue] : [.daybreakRed]
                 settings.loadForTesting(snapshot: .init(model: "model", models: [model]))
             }
         })
-        let backend = AppServerCodexReviewBackend(client: client, reviewCatalog: { (nil, .init(models: settings.models)) })
+        let backend = AppServerCodexReviewBackend(client: client, reviewCatalog: { _ in (nil, .init(models: settings.models)) })
         _ = try await backend.startReview(.init(
             jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
-            model: "model", daybreak: true
+            model: initialModel, usesCatalogDefault: useDefault, daybreak: true
         ), admission: ReviewStartAdmission())
 
         let requests = await transport.recordedRequests()
         let threads = try requests.filter { $0.method == "thread/start" }.map {
-            try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: $0.params).daybreakEnabled
+            try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: $0.params)
         }
         let turns = try requests.filter { $0.method == "turn/start" }.map {
             try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: $0.params).cyberAccessProgram
         }
-        #expect(threads == [nil, true])
+        #expect(threads.map(\.model) == [initialModel, "model"])
+        #expect(threads.map(\.daybreakEnabled) == [nil, true])
         #expect(turns == [.daybreakBlue, .daybreakRed])
     }
 
@@ -2852,7 +2855,7 @@ struct AppServerClientTests {
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn-1"), for: "turn/start")
         var model = makeModelCatalogItem(model: "gpt-5.5")
         model.supportedCyberAccessPrograms = [.standard, .daybreakBlue]
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { [model] in
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { [model] _ in
             (nil, .init(models: [model]))
         })
         let run = try await backend.startReview(.init(
@@ -2887,7 +2890,7 @@ struct AppServerClientTests {
         try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
         await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
         let settings = SettingsStore(snapshot: .init())
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: {
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { _ in
             (nil, .init(models: settings.models))
         })
         settings.loadForTesting(snapshot: try await backend.readSettings(for: resume ? nil : .apiKey))
@@ -2934,7 +2937,7 @@ struct AppServerClientTests {
         try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
         await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
         let settings = SettingsStore(snapshot: .init())
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: {
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { _ in
             (nil, .init(models: settings.models))
         })
         settings.loadForTesting(snapshot: try await backend.readSettings(for: .apiKey))
@@ -3004,7 +3007,7 @@ struct AppServerClientTests {
         original.supportedCyberAccessPrograms = offersDaybreak ? [.daybreakRed] : [.standard]
         try await enqueueCatalog(original)
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn"), for: "turn/start")
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: {
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { _ in
             try await store.reviewCatalog()
         })
         let run = CodexReviewBackendModel.Review.Run(
@@ -3031,7 +3034,7 @@ struct AppServerClientTests {
     @Test func failedAccountRefreshKeepsTheThreadAccountForRecovery() async throws {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: {
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { _ in
             var snapshot = CodexReviewSettings.Snapshot()
             snapshot.catalogState = .failed("Account unavailable")
             return (nil, snapshot)
@@ -3058,25 +3061,33 @@ struct AppServerClientTests {
             AppServerAPI.Thread.Start.Response(threadID: "thread", model: "resolved", modelProvider: "openai"),
             for: "thread/start"
         )
+        if providerChanged {
+            await transport.enqueueFailure(.responseError(code: -32001, message: "Overloaded"), for: "turn/start")
+        }
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn"), for: "turn/start")
         var requested = makeModelCatalogItem(model: "requested")
         requested.supportedCyberAccessPrograms = [.standard, .daybreakBlue]
         var resolved = makeModelCatalogItem(model: "resolved")
         resolved.supportedCyberAccessPrograms = [.standard, .daybreakRed]
         var catalog = CodexReviewSettings.Snapshot(models: [requested, resolved])
-        if providerChanged {
-            catalog.modelProvider = "external"
-            try await transport.enqueue(AppServerAPI.Config.Read.Response(config: .init()), for: "config/read")
-            try await transport.enqueue(AppServerAPI.Account.Read.Response(account: .apiKey), for: "account/read")
+        func enqueueOpenAIModel() async throws {
             try await transport.enqueue(AppServerAPI.Model.List.Response(data: [resolved]), for: "model/list")
             await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
             await transport.enqueueRawResponse(Data("""
             {"data":[{"name":"api_key_cyber_access_programs","enabled":false}],"nextCursor":null}
             """.utf8), for: "experimentalFeature/list")
         }
+        if providerChanged {
+            catalog.modelProvider = "external"
+            try await transport.enqueue(AppServerAPI.Config.Read.Response(config: .init()), for: "config/read")
+            try await transport.enqueue(AppServerAPI.Account.Read.Response(account: .apiKey), for: "account/read")
+            try await enqueueOpenAIModel()
+            await transport.enqueueRawResponse(Data(#"{"config":{"model_provider":"external"}}"#.utf8), for: "config/read")
+            try await enqueueOpenAIModel()
+        }
         let backend = AppServerCodexReviewBackend(
-            client: .init(transport: transport),
-            reviewCatalog: { [catalog] in (nil, catalog) }
+            client: .init(transport: transport, retrySleep: { _ in }),
+            reviewCatalog: { [catalog] _ in (nil, catalog) }
         )
 
         let request = CodexReviewBackendModel.Review.Start(
@@ -3085,26 +3096,25 @@ struct AppServerClientTests {
         )
         let started = try await backend.startReview(request, admission: ReviewStartAdmission())
 
-        let turn = try #require(await transport.recordedRequests().first { $0.method == "turn/start" })
-        let params = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params)
-        #expect(params.cyberAccessProgram == (providerChanged ? nil : .daybreakRed))
+        let turns = await transport.recordedRequests().filter { $0.method == "turn/start" }
+        #expect(turns.count == (providerChanged ? 2 : 1))
+        for turn in turns {
+            let params = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params)
+            #expect(params.cyberAccessProgram == (providerChanged ? nil : .daybreakRed))
+        }
         #expect(await transport.recordedRequests().contains { $0.method == "experimentalFeature/list" } == providerChanged)
 
         if providerChanged {
-            // The thread's provider is no longer the default when it resumes.
+            // The thread's provider is no longer the default on retry or resume.
             let handoff = try await makeResolvedRecoveryHandoffForTesting(backend, run: started.run)
             await transport.enqueueRawResponse(Data(#"{"modelProvider":"openai"}"#.utf8), for: "thread/resume")
             await transport.enqueueRawResponse(Data(#"{"config":{"model_provider":"external"}}"#.utf8), for: "config/read")
-            try await transport.enqueue(AppServerAPI.Model.List.Response(data: [resolved]), for: "model/list")
-            await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
-            await transport.enqueueRawResponse(Data("""
-            {"data":[{"name":"api_key_cyber_access_programs","enabled":false}],"nextCursor":null}
-            """.utf8), for: "experimentalFeature/list")
+            try await enqueueOpenAIModel()
             try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "resumed"), for: "turn/start")
             _ = try await backend.resumeReviewRecovery(handoff, request: request, admission: ReviewStartAdmission())
             let retry = try #require(await transport.recordedRequests().last { $0.method == "turn/start" })
             #expect(try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: retry.params).cyberAccessProgram == nil)
-            #expect(await transport.recordedRequests().count { $0.method == "experimentalFeature/list" } == 2)
+            #expect(await transport.recordedRequests().count { $0.method == "experimentalFeature/list" } == 3)
         }
     }
 
@@ -4115,7 +4125,7 @@ struct AppServerClientTests {
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn-2"), for: "turn/start")
         var model = makeModelCatalogItem(model: "resumed")
         model.supportedCyberAccessPrograms = [.daybreakRed]
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { [model] in
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { [model] _ in
             (nil, .init(models: [model]))
         })
         let run = CodexReviewBackendModel.Review.Run(

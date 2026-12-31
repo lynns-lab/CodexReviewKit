@@ -256,7 +256,8 @@ package final class CodexReviewSettingsService {
         private var configuredModel: String?
         private(set) var daybreak: Bool?
         private var isPending = true
-        var needsModelCatalog: Bool { isPending || configuredModel == nil || daybreak != nil }
+        var usesCatalogDefault: Bool { !isPending && configuredModel == nil }
+        var needsModelCatalog: Bool { isPending || usesCatalogDefault || daybreak != nil }
 
         fileprivate init(knownModel: String?) {
             configuredModel = knownModel
@@ -275,7 +276,7 @@ package final class CodexReviewSettingsService {
         // Explicit selections belong to the accepted job. The catalog default
         // belongs to the account that executes it.
         func model(in snapshot: CodexReviewSettings.Snapshot) -> String? {
-            configuredModel ?? (isPending ? nil : snapshot.catalogDefaultModel)
+            usesCatalogDefault ? snapshot.catalogDefaultModel : configuredModel
         }
     }
 
