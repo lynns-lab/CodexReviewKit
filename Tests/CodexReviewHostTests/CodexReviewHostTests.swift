@@ -320,6 +320,80 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
+    @Test func clearingDaybreakSurvivesCatalogFailure() async throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let transport = FakeJSONRPCTransport()
+        try await enqueueRuntimeStartResponses(transport, accountEmail: "review@example.com")
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": home.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            transport: transport
+        )
+        await store.start()
+        await enqueueSignedInModelCatalog(transport)
+        await store.refreshSettings()
+        #expect(store.settings.effectiveCyberAccessProgram == .daybreakBlue)
+        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        try await transport.enqueue(AppServerAPI.Config.Read.Response(config: .init(reviewModel: "gpt-5")), for: "config/read")
+        await transport.enqueueFailure(.responseError(code: -32603, message: "Catalog unavailable"), for: "model/list")
+        await store.updateSettingsDaybreak(nil)
+        #expect(store.settings.selectedDaybreak == nil)
+        #expect(store.backend.currentSettingsSnapshot.daybreak == nil)
+        #expect(store.settings.effectiveCyberAccessProgram == nil)
+        #expect(store.settings.lastErrorMessage?.contains("Catalog unavailable") == true)
+        await store.stop()
+    }
+
+    @Test func queuedSettingsUseTheCatalogFromThePrecedingWrite() async throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let transport = FakeJSONRPCTransport()
+        let model = CodexReviewSettings.ModelCatalogItem(
+            id: "gpt-5", model: "gpt-5", displayName: "GPT-5", hidden: false,
+            supportedReasoningEfforts: [.init(reasoningEffort: .high, description: "High")],
+            defaultReasoningEffort: .high, supportedServiceTiers: [.fast],
+            supportedCyberAccessPrograms: [.standard, .daybreakBlue]
+        )
+        try await enqueueRuntimeStartResponses(
+            transport, accountEmail: "review@example.com",
+            config: .init(reviewModel: "gpt-5", modelReasoningEffort: "high", daybreak: true), models: [model]
+        )
+        await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": home.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            transport: transport
+        )
+        await store.start()
+        let first = AsyncGate()
+        let last = AsyncGate()
+        await transport.holdNext(method: "config/batchWrite", gate: first)
+        for _ in 0..<3 {
+            await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        }
+        await enqueueSignedInModelCatalog(transport, program: "daybreakRed")
+        await transport.beforeReturningNextResponse(method: "model/list") {
+            await transport.holdNext(method: "config/batchWrite", gate: last)
+        }
+        let write = Task { await store.updateSettingsServiceTier(.normal) }
+        await transport.waitForActiveRequests(method: "config/batchWrite")
+        await store.clearSettingsReasoningEffort()
+        await store.updateSettingsServiceTier(.fast)
+        await store.updateSettingsDaybreak(false)
+        await first.open()
+        try #require(await waitUntil(timeout: .seconds(2)) {
+            await transport.recordedRequests().count { $0.method == "config/batchWrite" } == 3
+        })
+        #expect(store.settings.effectiveModelItem?.daybreakProgram == .daybreakRed)
+        await last.open()
+        await write.value
+        #expect(store.settings.selectedServiceTier == nil)
+        #expect(store.settings.selectedDaybreak == false)
+        #expect(store.settings.lastErrorMessage == nil)
+        await store.stop()
+    }
+
     @Test(arguments: [false, true])
     func failedSettingsReadbackKeepsOnlyConfirmedChoices(catalogRecovers: Bool) async throws {
         let home = try temporaryHome()

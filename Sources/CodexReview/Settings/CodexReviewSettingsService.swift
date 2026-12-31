@@ -702,7 +702,7 @@ package final class CodexReviewSettingsService {
             applyPersistedSnapshot(snapshot, to: settingsStore)
             return nil
         } catch {
-            settingsStore.finishLoading(errorMessage: error.localizedDescription)
+            applyPersistedSnapshot(backend.currentSettingsSnapshot, to: settingsStore, failure: error)
             return error
         }
     }
@@ -712,6 +712,33 @@ package final class CodexReviewSettingsService {
             return RuntimeCutoverError.settingsStoreUnavailable
         }
 
+        // Model changes and their dependent overrides are atomic. For independent
+        // edits, each readback determines the options available to the next write.
+        if intents.contains(where: { if case .model = $0.intent { true } else { false } }) {
+            return await persistSelectionBatch(intents, to: settingsStore)
+        }
+        let batches = [
+            intents.filter { if case .reasoningEffort = $0.intent { true } else { false } },
+            intents.filter { if case .serviceTier = $0.intent { true } else { false } },
+            intents.filter { if case .daybreak = $0.intent { true } else { false } },
+        ]
+        var failures: [any Error] = []
+        for batch in batches where !batch.isEmpty {
+            if let error = await persistSelectionBatch(batch, to: settingsStore) {
+                failures.append(error)
+            }
+        }
+        guard let firstFailure = failures.first else { return nil }
+        let failure: any Error = failures.count == 1 ? firstFailure
+            : CodexReviewAPI.Error.io(failures.map(\.localizedDescription).joined(separator: "\n"))
+        settingsStore.finishLoading(errorMessage: failure.localizedDescription)
+        return failure
+    }
+
+    private func persistSelectionBatch(
+        _ intents: [QueuedIntent],
+        to settingsStore: SettingsStore
+    ) async -> (any Error)? {
         // A confirmed model write can outlive a failed readback. Resolve dependent
         // edits against a fresh catalog while still allowing global preferences.
         let needsRefresh = backend.currentSettingsSnapshot.modelCatalogErrorMessage != nil
@@ -739,14 +766,10 @@ package final class CodexReviewSettingsService {
             edits.append(.daybreak(candidate.daybreak))
         }
 
-        // A model change and its dependent overrides must reach Codex in one write.
-        let batches = previous.model != candidate.model ? [edits] : edits.map { [$0] }
-        guard !batches.isEmpty else { return failure }
+        guard !edits.isEmpty else { return failure }
         settingsStore.beginLoading()
         do {
-            for batch in batches {
-                try await backend.updateSettings(batch)
-            }
+            try await backend.updateSettings(edits)
         } catch {
             failure = error
         }

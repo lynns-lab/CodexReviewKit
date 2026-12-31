@@ -1364,6 +1364,11 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 }
             } catch {
                 if catalogRead == .reading {
+                    if let failure = error as? AppServerCodexReviewBackend.ModelCatalogReadFailure {
+                        currentSettingsSnapshot = failure.settings
+                        currentSettingsSnapshot.modelCatalogErrorMessage = failure.cause.localizedDescription
+                        throw failure.cause
+                    }
                     if currentSettingsSnapshot.models.isEmpty {
                         currentSettingsSnapshot.modelCatalogErrorMessage = error.localizedDescription
                     }

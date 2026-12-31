@@ -362,11 +362,38 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         )
     }
 
+    package struct ModelCatalogReadFailure: LocalizedError {
+        package let settings: CodexReviewSettings.Snapshot
+        package let cause: any Error
+
+        package var errorDescription: String? { cause.localizedDescription }
+    }
+
     package func readSettings(
         for accountKind: CodexReviewBackendModel.Account.Kind? = nil
     ) async throws -> CodexReviewSettings.Snapshot {
         _ = try await client.initialize()
-        let response = try await client.send(AppServerAPI.Config.Read.Request())
+        let config = try await client.send(AppServerAPI.Config.Read.Request()).config
+        var settings = CodexReviewSettings.Snapshot(
+            model: config.reviewModel?.nilIfEmpty,
+            fallbackModel: config.model?.nilIfEmpty,
+            reasoningEffort: config.modelReasoningEffort.flatMap(CodexReviewSettings.ReasoningEffort.init(rawValue:)),
+            serviceTier: config.serviceTier.map(CodexReviewSettings.ServiceTier.init(rawValue:)),
+            daybreak: config.daybreak
+        )
+        do {
+            settings.models = try await readAvailableModels(for: accountKind, features: config.features)
+        } catch {
+            throw ModelCatalogReadFailure(settings: settings, cause: error)
+        }
+        settings.fallbackModel = settings.fallbackModel ?? settings.models.first(where: \.isDefault)?.model
+        return settings
+    }
+
+    private func readAvailableModels(
+        for accountKind: CodexReviewBackendModel.Account.Kind?,
+        features: AppServerAPI.Config.Snapshot.Features?
+    ) async throws -> [CodexReviewSettings.ModelCatalogItem] {
         var models = try await readModelCatalog()
         let needsProgramRequirements = accountKind == .apiKey && models.contains { !$0.supportedCyberAccessPrograms.isEmpty }
         if needsProgramRequirements || models.contains(where: { !$0.serviceTiers.isEmpty }) {
@@ -379,11 +406,11 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             let independent = limits?.supportsIndependentSpeedModes == true
             let requiredFeatures = limits?.requirements?.featureRequirements
             let allowsPrograms = accountKind != .apiKey || (
-                response.config.features?.apiKeyCyberAccessPrograms == true
+                features?.apiKeyCyberAccessPrograms == true
                     && requiredFeatures?.apiKeyCyberAccessPrograms != false
             )
             func allows(_ tier: String) -> Bool {
-                response.config.features?.allows(tier, independent: independent) != false
+                features?.allows(tier, independent: independent) != false
                     && requiredFeatures?.allows(tier, independent: independent) != false
             }
             for index in models.indices {
@@ -396,14 +423,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
                 }
             }
         }
-        return .init(
-            model: response.config.reviewModel?.nilIfEmpty,
-            fallbackModel: response.config.model?.nilIfEmpty ?? models.first(where: \.isDefault)?.model,
-            reasoningEffort: response.config.modelReasoningEffort.flatMap(CodexReviewSettings.ReasoningEffort.init(rawValue:)),
-            serviceTier: response.config.serviceTier.map(CodexReviewSettings.ServiceTier.init(rawValue:)),
-            daybreak: response.config.daybreak,
-            models: models
-        )
+        return models
     }
 
     package func applySettings(_ edits: [CodexReviewSettings.Edit]) async throws -> CodexReviewSettings.WriteStatus {
