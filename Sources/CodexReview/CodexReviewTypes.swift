@@ -133,20 +133,28 @@ struct Start: Equatable, Sendable {
     package var sessionID: String
     package var request: CodexReviewAPI.Start.Request
     package var model: String?
-    package var cyberAccessProgram: CodexReviewSettings.CyberAccessProgram?
+    package let daybreak: Bool?
+    private let models: [CodexReviewSettings.ModelCatalogItem]
+
+    package func cyberAccessProgram(for resolvedModel: String? = nil) -> CodexReviewSettings.CyberAccessProgram? {
+        guard let daybreak, let model = resolvedModel ?? model else { return nil }
+        return models.first { $0.model == model }?.cyberAccessProgram(daybreak: daybreak)
+    }
 
     package init(
         jobID: String,
         sessionID: String,
         request: CodexReviewAPI.Start.Request,
         model: String? = nil,
-        cyberAccessProgram: CodexReviewSettings.CyberAccessProgram? = nil
+        daybreak: Bool? = nil,
+        models: [CodexReviewSettings.ModelCatalogItem] = []
     ) {
         self.jobID = jobID
         self.sessionID = sessionID
         self.request = request
         self.model = model
-        self.cyberAccessProgram = cyberAccessProgram
+        self.daybreak = daybreak
+        self.models = models
     }
 }
 }

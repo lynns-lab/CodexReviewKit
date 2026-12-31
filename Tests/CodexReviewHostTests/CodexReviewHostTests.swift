@@ -231,7 +231,9 @@ struct CodexReviewHostTests {
         let update = Task { await store.updateSettingsDaybreak(false) }
         await transport.waitForActiveRequests(method: "config/batchWrite")
         #expect(store.settings.effectiveCyberAccessProgram == .standard)
-        try await enqueueLiveRouteReviewStartResponses(transport, threadID: "first-thread", turnID: "first-turn")
+        try await enqueueLiveRouteReviewStartResponses(
+            transport, threadID: "first-thread", turnID: "first-turn", model: "review-model"
+        )
         try await enqueueReviewCleanupResponses(transport)
         let review = try await store.startReview(
             sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
@@ -499,6 +501,13 @@ struct CodexReviewHostTests {
             store.settings.effectiveCyberAccessProgram == .daybreakBlue
         })
         #expect(store.settings.lastErrorMessage == nil)
+
+        await transport.enqueueFailure(.responseError(code: -32603, message: "Account unavailable"), for: "account/read")
+        let unavailable = try await transport.emitServerNotification(method: "account/updated", params: EmptyResponse())
+        await store.waitForLiveAuthNotificationCompletionForTesting(unavailable)
+        #expect(store.settings.effectiveCyberAccessProgram == nil)
+        #expect(store.settings.lastErrorMessage != nil)
+        #expect(!store.isRefreshingModelCatalog)
         await store.stop()
     }
 
@@ -7134,10 +7143,11 @@ private func makeLiveRouteReviewStartRequest(
 private func enqueueLiveRouteReviewStartResponses(
     _ transport: FakeJSONRPCTransport,
     threadID: String,
-    turnID: String
+    turnID: String,
+    model: String = "gpt-5"
 ) async throws {
     try await transport.enqueue(
-        AppServerAPI.Thread.Start.Response(threadID: threadID, model: "gpt-5"),
+        AppServerAPI.Thread.Start.Response(threadID: threadID, model: model),
         for: "thread/start"
     )
     try await transport.enqueue(

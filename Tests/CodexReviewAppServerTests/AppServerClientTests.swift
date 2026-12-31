@@ -2791,12 +2791,15 @@ struct AppServerClientTests {
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn-1"), for: "turn/start")
         let backend = AppServerCodexReviewBackend(client: .init(transport: transport))
 
+        var model = makeModelCatalogItem(model: "gpt-5.5")
+        model.supportedCyberAccessPrograms = [.standard, .daybreakBlue]
         let run = try await backend.startReview(.init(
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
             model: "gpt-5.5",
-            cyberAccessProgram: .standard
+            daybreak: false,
+            models: [model]
         ), admission: ReviewStartAdmission())
 
         let threadStart = try #require(await transport.recordedRequests().first { $0.method == "thread/start" })
@@ -2807,6 +2810,27 @@ struct AppServerClientTests {
         let turn = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turnStart.params)
         #expect(turn.cyberAccessProgram == .standard)
         #expect(run.model == "gpt-5.5")
+    }
+
+    @Test func turnUsesTheDaybreakProgramForTheResolvedModel() async throws {
+        let transport = FakeJSONRPCTransport()
+        try await enqueueInitialize(transport)
+        try await transport.enqueue(AppServerAPI.Thread.Start.Response(threadID: "thread", model: "resolved"), for: "thread/start")
+        try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn"), for: "turn/start")
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport))
+        var requested = makeModelCatalogItem(model: "requested")
+        requested.supportedCyberAccessPrograms = [.standard, .daybreakBlue]
+        var resolved = makeModelCatalogItem(model: "resolved")
+        resolved.supportedCyberAccessPrograms = [.standard, .daybreakRed]
+
+        _ = try await backend.startReview(.init(
+            jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
+            model: requested.model, daybreak: true, models: [requested, resolved]
+        ), admission: ReviewStartAdmission())
+
+        let turn = try #require(await transport.recordedRequests().first { $0.method == "turn/start" })
+        let params = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params)
+        #expect(params.cyberAccessProgram == .daybreakRed)
     }
 
     @Test func appServerStartupResponsesDecodeNestedThreadAndTurnObjects() async throws {
@@ -3812,7 +3836,7 @@ struct AppServerClientTests {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)
         try await transport.enqueue(EmptyResponse(), for: "turn/interrupt")
-        try await transport.enqueue(EmptyResponse(), for: "thread/resume")
+        await transport.enqueueRawResponse(Data(#"{"model":"resumed"}"#.utf8), for: "thread/resume")
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn-2"), for: "turn/start")
         let backend = AppServerCodexReviewBackend(client: .init(transport: transport))
         let run = CodexReviewBackendModel.Review.Run(
@@ -3822,6 +3846,8 @@ struct AppServerClientTests {
             model: "gpt-5"
         )
 
+        var model = makeModelCatalogItem(model: "resumed")
+        model.supportedCyberAccessPrograms = [.daybreakRed]
         let recovered = try await backend.resumeTypedReviewRecovery(
             run,
             request: .init(
@@ -3829,7 +3855,8 @@ struct AppServerClientTests {
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .baseBranch("main")),
                 model: "gpt-5",
-                cyberAccessProgram: .daybreakRed
+                daybreak: true,
+                models: [model]
             ),
             reason: .init(
                 message: "Network unavailable; waiting to reconnect.",
@@ -3839,6 +3866,7 @@ struct AppServerClientTests {
 
         #expect(recovered.threadID == "thread-1")
         #expect(recovered.turnID == "turn-2")
+        #expect(recovered.model == "resumed")
         let requests = await transport.recordedRequests()
         #expect(requests.map(\.method) == [
             "initialize",

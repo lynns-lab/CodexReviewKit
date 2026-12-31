@@ -626,7 +626,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
                 threadID: threadID,
                 input: invocation.input,
                 cwd: request.request.cwd,
-                cyberAccessProgram: request.cyberAccessProgram
+                cyberAccessProgram: request.cyberAccessProgram(for: provisionalRun.model)
             )),
             overloadRetryAdmission: { event in
                 switch event {
@@ -750,7 +750,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         .init(
             cwd: request.request.cwd,
             model: request.model,
-            daybreakEnabled: request.cyberAccessProgram?.isDaybreak,
+            daybreakEnabled: request.cyberAccessProgram()?.isDaybreak,
             ephemeral: false,
             approvalPolicy: "never",
             permissions: permissions,
@@ -763,7 +763,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         .init(
             cwd: request.request.cwd,
             model: request.model,
-            daybreakEnabled: request.cyberAccessProgram?.isDaybreak,
+            daybreakEnabled: request.cyberAccessProgram()?.isDaybreak,
             ephemeral: false,
             approvalPolicy: "never",
             sandbox: "danger-full-access",
@@ -1066,8 +1066,9 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         // The handoff already owns a terminal source attempt. Restore its thread
         // without deleting analysis or tool results before asking it to continue.
         try await admission.admitRecoveryResumeDispatch(for: interruptedRun)
+        let resumed: AppServerAPI.Thread.Resume.Response
         do {
-            let _: EmptyResponse = try await client.send(
+            resumed = try await client.send(
                 AppServerAPI.Thread.Resume.Request(
                     params: .init(
                         threadID: token.resumeThreadID
@@ -1093,7 +1094,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             attemptID: attemptID,
             threadID: interruptedRun.threadID,
             reviewThreadID: token.resumeThreadID,
-            model: interruptedRun.model ?? request.model
+            model: resumed.model ?? interruptedRun.model ?? request.model
         )
         try await admission.recordPreparedRecoveryRun(provisionalRun)
         try await admission.admitReviewStartDispatch(for: provisionalRun)
@@ -1147,7 +1148,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             threadID: interruptedRun.threadID,
             turnID: review.turnID,
             reviewThreadID: token.resumeThreadID,
-            model: interruptedRun.model ?? request.model
+            model: resumed.model ?? interruptedRun.model ?? request.model
         )
         do {
             try await admission.recordActiveRun(recoveredRun)

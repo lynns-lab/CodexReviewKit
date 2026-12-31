@@ -64,18 +64,13 @@ package final class SettingsStore {
     }
 
     package var effectiveCyberAccessProgram: CodexReviewSettings.CyberAccessProgram? {
-        cyberAccessProgram(for: effectiveModel, daybreak: selectedDaybreak)
+        effectiveModelItem?.cyberAccessProgram(daybreak: selectedDaybreak)
     }
 
-    func cyberAccessProgram(for model: String?, daybreak: Bool?) -> CodexReviewSettings.CyberAccessProgram? {
-        guard let daybreak, let item = models.first(where: { $0.model == model }) else { return nil }
-        if daybreak { return item.daybreakProgram }
-        return item.supportedCyberAccessPrograms.contains(.standard) ? .standard : nil
-    }
-
-    func invalidateModelCatalog() {
+    package func invalidateModelCatalog(errorMessage: String? = nil) {
         models.removeAll()
-        beginLoading()
+        lastErrorMessage = errorMessage
+        isLoading = errorMessage == nil
     }
 
     package var effectiveReasoningEffort: CodexReviewSettings.ReasoningEffort? {

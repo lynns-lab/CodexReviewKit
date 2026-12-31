@@ -1317,10 +1317,14 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
 
     func waitUntilStopped() async {}
 
-    private func invalidateModelCatalog() {
+    private func invalidateModelCatalog(errorMessage: String? = nil) {
         modelCatalogRevision = UUID()
         currentSettingsSnapshot.models.removeAll()
-        attachedStore?.requestModelCatalogRefresh()
+        if let errorMessage {
+            attachedStore?.settings.invalidateModelCatalog(errorMessage: errorMessage)
+        } else {
+            attachedStore?.requestModelCatalogRefresh()
+        }
     }
 
     func refreshSettings() async throws -> CodexReviewSettings.Snapshot {
@@ -1328,9 +1332,14 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             return currentSettingsSnapshot
         }
         let revision = modelCatalogRevision
-        let accountKind = acceptsRuntimeRequests
-            ? attachedStore?.auth.selectedAccount?.kind
-            : activeRuntimeHandle.snapshot.account?.kind
+        let accountKind: CodexReviewBackendModel.Account.Kind?
+        if !acceptsRuntimeRequests {
+            accountKind = activeRuntimeHandle.snapshot.account?.kind
+        } else if case .failed = attachedStore?.auth.phase {
+            accountKind = try await appServerBackend.readAuth()?.kind
+        } else {
+            accountKind = attachedStore?.auth.selectedAccount?.kind
+        }
         let snapshot = try await appServerBackend.readSettings(for: accountKind)
         if revision == modelCatalogRevision {
             currentSettingsSnapshot = snapshot
@@ -3599,6 +3608,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             {
                 return
             }
+            invalidateModelCatalog(errorMessage: error.localizedDescription)
             auth.updatePhase(.failed(message: error.localizedDescription))
         }
     }

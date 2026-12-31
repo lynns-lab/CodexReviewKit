@@ -535,8 +535,15 @@ struct Params: Codable, Equatable, Sendable {
 
 
 package extension AppServerAPI.Thread.Resume {
+struct Response: Decodable, Sendable {
+    package var model: String?
+}
+}
+
+
+package extension AppServerAPI.Thread.Resume {
 struct Request: AppServerAPI.Request {
-    package typealias Response = EmptyResponse
+    package typealias Response = AppServerAPI.Thread.Resume.Response
 
     package static let method = "thread/resume"
     package var params: AppServerAPI.Thread.Resume.Params

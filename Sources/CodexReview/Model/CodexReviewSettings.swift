@@ -174,6 +174,12 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         return nil
     }
 
+    package func cyberAccessProgram(daybreak: Bool?) -> CyberAccessProgram? {
+        guard let daybreak else { return nil }
+        if daybreak { return daybreakProgram }
+        return supportedCyberAccessPrograms.contains(.standard) ? .standard : nil
+    }
+
     private struct AccessPrograms: Codable {
         let cyber: [String]
     }
