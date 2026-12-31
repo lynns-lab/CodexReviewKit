@@ -742,8 +742,10 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test(arguments: [false, true])
-    func catalogOwnerChangeDiscardsThePreviousDefaultEvenIfListingFails(accountChanged: Bool) async throws {
+    @Test(arguments: [(false, false), (true, false), (false, true)])
+    func catalogOwnerChangeDiscardsThePreviousDefaultEvenIfListingFails(
+        accountChanged: Bool, configReadFailed: Bool
+    ) async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
@@ -759,8 +761,17 @@ struct CodexReviewHostTests {
         )
         await store.start()
         #expect(store.settings.effectiveModel == "old")
-        await transport.enqueueFailure(.responseError(code: -32603, message: "Unavailable"), for: "model/list")
-        if accountChanged {
+        await transport.enqueueFailure(
+            .responseError(code: -32603, message: "Unavailable"), for: configReadFailed ? "config/read" : "model/list"
+        )
+        if configReadFailed {
+            let update = try await transport.emitServerNotification(
+                method: "model/list/changed", params: ["modelProvider": "alternate"]
+            )
+            await store.waitForLiveAuthNotificationCompletionForTesting(update)
+            try #require(await waitUntil(timeout: .seconds(2)) { !store.isRefreshingModelCatalog })
+            #expect(store.backend.currentSettingsSnapshot.catalogAccount == .unresolved)
+        } else if accountChanged {
             let gate = AsyncGate()
             await transport.holdNext(method: "model/list", gate: gate)
             try await transport.enqueue(AppServerAPI.Account.Read.Response(account: .apiKey), for: "account/read")

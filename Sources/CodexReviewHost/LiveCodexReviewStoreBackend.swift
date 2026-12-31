@@ -2847,6 +2847,13 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         let notification = received.notification
         switch notification.method {
         case "model/list/changed":
+            if let change = try? JSONDecoder().decode(AppServerModelListChangedNotification.self, from: notification.params),
+               change.modelProvider != currentSettingsSnapshot.modelProvider {
+                currentSettingsSnapshot.modelProvider = change.modelProvider
+                currentSettingsSnapshot.providerAuthentication = .unspecified
+                currentSettingsSnapshot.catalogAccount = .unresolved
+                currentSettingsSnapshot.catalogDefaultModel = nil
+            }
             invalidateModelCatalog()
         case "account/login/completed":
             do {
@@ -4320,6 +4327,10 @@ private typealias ResolvedAppServerRuntimeFactory = @MainActor @Sendable (
     URL,
     @escaping AppServerCodexReviewBackend.ReviewCatalogLookup
 ) async throws -> AppServerRuntime
+
+private struct AppServerModelListChangedNotification: Decodable, Sendable {
+    let modelProvider: String
+}
 
 private struct AppServerAccountLoginCompletedNotification: Decodable, Equatable, Sendable {
     var error: String?
