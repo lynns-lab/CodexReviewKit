@@ -558,6 +558,52 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
+    @Test func catalogRefreshKeepsTheDefaultAndRechecksPendingChoices() async throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let transport = FakeJSONRPCTransport()
+        let config = AppServerAPI.Config.Snapshot(daybreak: true)
+        let model = CodexReviewSettings.ModelCatalogItem(
+            id: "default", model: "default", displayName: "Default", hidden: false,
+            supportedReasoningEfforts: [.init(reasoningEffort: .medium, description: "Medium")],
+            defaultReasoningEffort: .medium, supportedServiceTiers: [],
+            supportedCyberAccessPrograms: [.standard, .daybreakBlue], isDefault: true
+        )
+        try await enqueueRuntimeStartResponses(transport, accountEmail: "review@example.com", config: config, models: [model])
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": home.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            transport: transport
+        )
+        await store.start()
+        let gate = AsyncGate()
+        await transport.holdNext(method: "model/list", gate: gate)
+        try await transport.enqueue(AppServerAPI.Config.Read.Response(config: config), for: "config/read")
+        try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+        try await transport.emitServerNotification(method: "model/list/changed", params: ["modelProvider": "openai"])
+        await transport.waitForActiveRequests(method: "model/list")
+        await store.updateSettingsReasoningEffort(.high)
+        try await enqueueLiveRouteReviewStartResponses(transport, threadID: "thread", turnID: "turn", model: model.model)
+        try await enqueueReviewCleanupResponses(transport)
+        let review = try await store.startReview(
+            sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
+        )
+        #expect(review.core.run.model == model.model)
+        await gate.open()
+        try #require(await StoreSnapshotProbe(store: store).waitUntil {
+            $0.job(review.jobID)?.activeRun?.turnID == "turn"
+        } != nil)
+        let requests = await transport.recordedRequests()
+        #expect(!requests.contains { $0.method == "config/batchWrite" })
+        let thread = try #require(requests.first { $0.method == "thread/start" })
+        let params = try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: thread.params)
+        #expect(params.model == model.model)
+        #expect(params.daybreakEnabled == true)
+        try await emitInterruptedTurn(transport, threadID: "thread", turnID: "turn", message: "Finished test")
+        _ = try await store.awaitReview(sessionID: "client", jobID: review.jobID, timeout: .seconds(2))
+        await store.stop()
+    }
+
     @Test func reviewsUseTheRefreshedCatalogAfterModelAndEligibilityChanges() async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }

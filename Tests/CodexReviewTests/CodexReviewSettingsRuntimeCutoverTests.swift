@@ -56,6 +56,30 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         #expect(await backend.recordedCommands().filter(\.isSettingsWrite).count == 1)
     }
 
+    @Test func modelRemovedDuringWriteDoesNotReplaceTheConfirmedModel() async {
+        let available = model("available", reasoning: [.high], tiers: [])
+        let initial = settingsSnapshot(model: "original", reasoningEffort: .high, models: [
+            available, model("removed", reasoning: [.medium], tiers: []),
+        ])
+        let backend = FakeCodexReviewBackend(settings: initial)
+        let store = makeStore(initial: initial, backend: backend)
+        let gate = AsyncGate()
+        await backend.holdNextSettingsUpdate(with: gate)
+        let change = Task { await store.updateSettingsModel("available") }
+        await backend.waitForSettingsUpdate()
+        await store.updateSettingsModel("removed")
+        await store.updateSettingsDaybreak(true)
+        var updated = initial
+        updated.models = [available]
+        await backend.setSettingsSnapshot(updated)
+        await gate.open()
+        await change.value
+        let saved = await backend.settingsSnapshot()
+        #expect(saved.model == "available")
+        #expect(saved.reasoningEffort == .high)
+        #expect(saved.daybreak == true)
+    }
+
     @Test(arguments: [false, true])
     func editsQueuedDuringAModelWriteUseTheNewModelsOptions(modelRemoved: Bool) async throws {
         let initial = settingsSnapshot(model: "original", models: [

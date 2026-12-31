@@ -131,6 +131,7 @@ package final class SettingsStore {
             // explicit resets and the global Daybreak preference independent.
             guard revalidate, let baseline else { return selection }
             var result = selection
+            if selection.model != nil { result.model = baseline.model }
             if selection.reasoningEffort != nil { result.reasoningEffort = baseline.reasoningEffort }
             if selection.serviceTier != nil { result.serviceTier = baseline.serviceTier }
             return result

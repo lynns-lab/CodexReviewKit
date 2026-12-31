@@ -1359,7 +1359,10 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 }
                 let snapshot = try await appServerBackend.readSettings(for: accountKind) { [self] configuration in
                     guard catalogRead == .reading else { return }
+                    // Without a configured model, only model/list can replace the last default.
+                    let fallback = configuration.fallbackModel ?? currentSettingsSnapshot.fallbackModel
                     currentSettingsSnapshot = configuration
+                    currentSettingsSnapshot.fallbackModel = fallback
                     currentSettingsSnapshot.catalogState = .invalidated
                 }
                 if catalogRead == .reading {

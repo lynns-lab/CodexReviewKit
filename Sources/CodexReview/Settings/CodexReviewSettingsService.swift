@@ -610,11 +610,13 @@ package final class CodexReviewSettingsService {
             )
             settingsStore.applyNormalizedSelection(selection, catalog: settingsStore.models)
         }
+        let deferred = cutoverPhase.status != .active || processingEpoch != nil
+        let hasCatalogSelection = settingsStore.effectiveModelItem != nil
+            || backend.currentSettingsSnapshot.catalogState != .current
         queuedIntents.append(.init(
             epoch: epoch,
             intent: intent,
-            requiresCatalogRevalidation: cutoverPhase.status != .active
-                || (processingEpoch != nil && settingsStore.effectiveModelItem != nil),
+            requiresCatalogRevalidation: deferred && hasCatalogSelection,
             receipt: receipt
         ))
 
