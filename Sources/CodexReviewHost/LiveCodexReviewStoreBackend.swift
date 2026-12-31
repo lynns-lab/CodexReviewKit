@@ -1327,7 +1327,10 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
 
     private func invalidateModelCatalog(errorMessage: String? = nil) {
         currentSettingsSnapshot.models.removeAll()
-        if errorMessage != nil { currentSettingsSnapshot.catalogAccount = .unresolved }
+        if errorMessage != nil {
+            currentSettingsSnapshot.catalogDefaultModel = nil
+            currentSettingsSnapshot.catalogAccount = .unresolved
+        }
         currentSettingsSnapshot.catalogState = errorMessage.map { .failed($0) } ?? .invalidated
         if catalogRead == .idle, errorMessage == nil {
             attachedStore?.requestModelCatalogRefresh(onlyIfInvalidated: true)
@@ -2693,6 +2696,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             let updatesActiveAccount = previousAccountKey != activeKey || clearedAccount
                 || (activeKey != nil && snapshot?.id == activeKey)
             if updatesActiveAccount {
+                currentSettingsSnapshot.catalogDefaultModel = nil
                 currentSettingsSnapshot.catalogAccount = .confirmed(auth.selectedAccount?.kind)
             }
             if updatesActiveAccount || currentSettingsSnapshot.modelCatalogErrorMessage != nil {

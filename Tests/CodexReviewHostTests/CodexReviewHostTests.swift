@@ -682,7 +682,8 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test func providerChangeDiscardsThePreviousCatalogDefaultEvenIfListingFails() async throws {
+    @Test(arguments: [false, true])
+    func catalogOwnerChangeDiscardsThePreviousDefaultEvenIfListingFails(accountChanged: Bool) async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
@@ -690,7 +691,7 @@ struct CodexReviewHostTests {
             id: "old", model: "old", displayName: "Old", hidden: false,
             supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: [], isDefault: true
         )
-        try await enqueueRuntimeStartResponses(transport, config: .init(), models: [model])
+        try await enqueueRuntimeStartResponses(transport, accountEmail: "first@example.com", config: .init(), models: [model])
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": home.path],
             webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
@@ -698,10 +699,27 @@ struct CodexReviewHostTests {
         )
         await store.start()
         #expect(store.settings.effectiveModel == "old")
-        await transport.enqueueRawResponse(Data(#"{"config":{"model_provider":"alternate"}}"#.utf8), for: "config/read")
-        try await transport.enqueue(AppServerAPI.Account.Read.Response(), for: "account/read")
         await transport.enqueueFailure(.responseError(code: -32603, message: "Unavailable"), for: "model/list")
-        await store.refreshSettings()
+        if accountChanged {
+            let gate = AsyncGate()
+            await transport.holdNext(method: "model/list", gate: gate)
+            try await transport.enqueue(AppServerAPI.Account.Read.Response(account: .apiKey), for: "account/read")
+            try await transport.enqueue(AppServerAPI.Config.Read.Response(config: .init(daybreak: true)), for: "config/read")
+            let update = try await transport.emitServerNotification(method: "account/updated", params: EmptyResponse())
+            await store.waitForLiveAuthNotificationCompletionForTesting(update)
+            await transport.waitForActiveRequests(method: "model/list")
+            let review = try await store.startReview(
+                sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
+            )
+            #expect(review.core.run.model == nil)
+            _ = try await store.cancelReview(jobID: review.jobID, sessionID: "client")
+            await gate.open()
+            try #require(await waitUntil(timeout: .seconds(2)) { !store.isRefreshingModelCatalog })
+        } else {
+            await transport.enqueueRawResponse(Data(#"{"config":{"model_provider":"alternate"}}"#.utf8), for: "config/read")
+            try await transport.enqueue(AppServerAPI.Account.Read.Response(), for: "account/read")
+            await store.refreshSettings()
+        }
         #expect(store.settings.lastErrorMessage != nil)
         #expect(store.settings.effectiveModel == nil)
         await store.stop()

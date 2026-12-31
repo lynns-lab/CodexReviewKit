@@ -1563,9 +1563,9 @@ struct CodexReviewStoreCommandTests {
             supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: [],
             supportedCyberAccessPrograms: [.standard, .daybreakBlue]
         )
-        var settings = CodexReviewSettings.Snapshot(model: model.model, daybreak: true, models: [model])
-        settings.catalogAccount = .confirmed(.apiKey)
-        let backend = FakeCodexReviewBackend(settings: settings, nextRun: initialRun)
+        let backend = FakeCodexReviewBackend(
+            settings: .init(model: model.model, daybreak: true, models: [model]), nextRun: initialRun
+        )
         await backend.setNextRecoveredRun(recoveredRun)
         let storeBackend = TestingCodexReviewStoreBackend(reviewBackend: backend)
         let sleepStarted = AsyncGate()
@@ -1615,7 +1615,7 @@ struct CodexReviewStoreCommandTests {
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
             #expect(await backend.recordedCommands().contains { command in
                 guard case .resumeReviewRecoveryHandoff(_, let request) = command else { return false }
-                return request.model == "gpt-5" && request.daybreak == true && request.originalAccountKind == .apiKey
+                return request.model == "gpt-5" && request.daybreak == true
             })
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
             await backend.yield(

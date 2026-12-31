@@ -267,6 +267,9 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         revision: UUID?, snapshot: CodexReviewSettings.Snapshot
     )
 
+    private typealias ProviderAccount = CodexReviewBackendModel.Review.ProviderAccount
+    private typealias ThreadStart = (response: AppServerAPI.Thread.Start.Response, context: ProviderAccount?)
+
     private let client: AppServerClient
     private let reviewCatalog: ReviewCatalogLookup
     private let threadStartPermissionStrategy: AppServerAPI.Thread.Start.PermissionStrategy
@@ -524,8 +527,9 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         let control = AppServerReviewControl(client: client)
 
         let thread: AppServerAPI.Thread.Start.Response
+        let threadAccount: ProviderAccount?
         do {
-            thread = try await startReviewThread(request, admission: admission)
+            (thread, threadAccount) = try await startReviewThread(request, admission: admission)
         } catch {
             let failure = Self.startRequestFailure(for: error)
             if case .rejected = failure {
@@ -568,12 +572,14 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         control.recordThreadStarted(threadID: thread.threadID)
 
         let review: AppServerAPI.Turn.Start.Response
+        let turnAccount: ProviderAccount?
         reviewStartRoutingAttemptIDs.insert(provisionalRun.attemptID)
         reviewStartRequestsInFlight += 1
         do {
-            review = try await startReviewTurn(
+            (review, turnAccount) = try await startReviewTurn(
                 threadID: thread.threadID,
                 modelProvider: thread.modelProvider,
+                previousAccount: threadAccount,
                 request: request,
                 invocation: invocation,
                 provisionalRun: provisionalRun,
@@ -603,7 +609,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             threadID: thread.threadID,
             turnID: review.turnID,
             reviewThreadID: thread.threadID,
-            model: thread.model ?? request.model
+            model: thread.model ?? request.model,
+            providerAccount: turnAccount
         )
         do {
             try await admission.recordActiveRun(run)
@@ -649,32 +656,38 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         }
     }
 
-    private func cyberAccessProgram(
+    private func reviewAccess(
         model: String?,
         daybreak: Bool?,
         threadID: String? = nil,
         modelProvider: String? = nil,
-        originalAccountKind: CodexReviewBackendModel.Account.Kind? = nil
-    ) async throws -> CodexReviewSettings.CyberAccessProgram? {
-        guard let model, let daybreak else { return nil }
+        previousAccount: ProviderAccount? = nil
+    ) async throws -> (program: CodexReviewSettings.CyberAccessProgram?, account: ProviderAccount?) {
+        guard let daybreak else { return (nil, nil) }
         while true {
             let catalog = try await reviewCatalog()
             let item = catalog.snapshot.models.first { $0.model == model }
-            guard let threadID else { return item?.cyberAccessProgram(daybreak: daybreak) }
+            var account: ProviderAccount? = .init(
+                provider: catalog.snapshot.modelProvider, kind: catalog.snapshot.catalogAccount.kind
+            )
+            guard let threadID else { return (item?.cyberAccessProgram(daybreak: daybreak), account) }
 
             // A resumed thread can still use a different provider's catalog.
             // Recheck the same account and catalog revision after any server lookups.
             let program: CodexReviewSettings.CyberAccessProgram?
             do {
                 var resolved = item
-                if let modelProvider, modelProvider != catalog.snapshot.modelProvider {
+                if let modelProvider = modelProvider ?? previousAccount?.provider,
+                   modelProvider != catalog.snapshot.modelProvider {
+                    account = previousAccount?.provider == modelProvider ? previousAccount : nil
                     let config = try await client.send(AppServerAPI.Config.Read.Request()).config
                     if config.supportsCyberAccessPrograms(for: modelProvider) {
                         // account/read describes only the current default provider.
-                        let accountKind = modelProvider == config.activeModelProvider
-                            ? try await readAuth()?.kind : originalAccountKind
+                        if modelProvider == config.activeModelProvider {
+                            account = .init(provider: modelProvider, kind: try await readAuth()?.kind)
+                        }
                         let models = try await readAvailableModels(
-                            config: config, accountKind: accountKind, modelProvider: modelProvider
+                            config: config, accountKind: account?.kind, modelProvider: modelProvider
                         )
                         resolved = models.first { $0.model == model }
                     } else {
@@ -691,7 +704,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
                 guard try await reviewCatalog().revision != catalog.revision else { throw error }
                 continue
             }
-            if try await reviewCatalog().revision == catalog.revision { return program }
+            if try await reviewCatalog().revision == catalog.revision { return (program, account) }
         }
     }
 
@@ -715,11 +728,12 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
     private func startReviewTurn(
         threadID: String,
         modelProvider: String?,
+        previousAccount: ProviderAccount?,
         request: CodexReviewBackendModel.Review.Start,
         invocation: AppServerReviewTurnInvocation,
         provisionalRun: CodexReviewBackendModel.Review.Run,
         admission: ReviewStartAdmission
-    ) async throws -> AppServerAPI.Turn.Start.Response {
+    ) async throws -> (response: AppServerAPI.Turn.Start.Response, context: ProviderAccount?) {
         return try await client.sendStartRequest(
             AppServerAPI.Turn.Start.Request(params: .init(
                 threadID: threadID,
@@ -728,12 +742,13 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             )),
             prepareForDispatch: { [self] params in
                 var params = params
-                params.cyberAccessProgram = try await cyberAccessProgram(
+                let access = try await reviewAccess(
                     model: provisionalRun.model, daybreak: request.daybreak, threadID: threadID,
-                    modelProvider: modelProvider, originalAccountKind: request.originalAccountKind
+                    modelProvider: modelProvider, previousAccount: previousAccount
                 )
+                params.cyberAccessProgram = access.program
                 try await admission.admitReviewStartDispatch(for: provisionalRun)
-                return params
+                return (params, access.account)
             },
             onOverload: { error in
                 try await admission.recordReviewStartRejectedForRetry(
@@ -747,7 +762,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
     private func startReviewThread(
         _ request: CodexReviewBackendModel.Review.Start,
         admission: ReviewStartAdmission
-    ) async throws -> AppServerAPI.Thread.Start.Response {
+    ) async throws -> ThreadStart {
         if threadStartPermissionStrategy == .legacySandbox {
             // Deprecated compatibility: installed Codex builds without the app-server v2
             // session-source flag can ignore permissions without failing the request.
@@ -785,7 +800,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
     private func startReviewThreadWithProfileIDPermissions(
         _ request: CodexReviewBackendModel.Review.Start,
         admission: ReviewStartAdmission
-    ) async throws -> AppServerAPI.Thread.Start.Response {
+    ) async throws -> ThreadStart {
         try await sendThreadStart(AppServerAPI.Thread.Start.Request(
             params: threadStartParams(
                 request,
@@ -797,7 +812,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
     private func startReviewThreadWithProfileSelectionPermissions(
         _ request: CodexReviewBackendModel.Review.Start,
         admission: ReviewStartAdmission
-    ) async throws -> AppServerAPI.Thread.Start.Response {
+    ) async throws -> ThreadStart {
         do {
             return try await sendThreadStart(AppServerAPI.Thread.Start.Request(
                 params: threadStartParams(
@@ -822,17 +837,16 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
     private func sendThreadStart(
         _ request: AppServerAPI.Thread.Start.Request,
         admission: ReviewStartAdmission
-    ) async throws -> AppServerAPI.Thread.Start.Response {
+    ) async throws -> ThreadStart {
         do {
             return try await client.sendStartRequest(
                 request,
                 prepareForDispatch: { [self] params in
                     var params = params
-                    params.daybreakEnabled = try await cyberAccessProgram(
-                        model: params.model, daybreak: params.daybreakEnabled
-                    )?.isDaybreak
+                    let access = try await reviewAccess(model: params.model, daybreak: params.daybreakEnabled)
+                    params.daybreakEnabled = access.program?.isDaybreak
                     try await admission.admitThreadStartDispatch()
-                    return params
+                    return (params, access.account)
                 },
                 onOverload: { error in
                     try await admission.recordThreadStartRejectedForRetry(
@@ -1219,10 +1233,12 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         reviewStartRequestsInFlight += 1
 
         let review: AppServerAPI.Turn.Start.Response
+        let turnAccount: ProviderAccount?
         do {
-            review = try await startReviewTurn(
+            (review, turnAccount) = try await startReviewTurn(
                 threadID: token.resumeThreadID,
                 modelProvider: resumed.modelProvider,
+                previousAccount: interruptedRun.providerAccount,
                 request: request,
                 invocation: invocation,
                 provisionalRun: provisionalRun,
@@ -1245,7 +1261,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             threadID: interruptedRun.threadID,
             turnID: review.turnID,
             reviewThreadID: token.resumeThreadID,
-            model: resumed.model ?? interruptedRun.model ?? request.model
+            model: resumed.model ?? interruptedRun.model ?? request.model,
+            providerAccount: turnAccount
         )
         do {
             try await admission.recordActiveRun(recoveredRun)

@@ -134,34 +134,42 @@ struct Start: Equatable, Sendable {
     package var request: CodexReviewAPI.Start.Request
     package var model: String?
     package let daybreak: Bool?
-    package let originalAccountKind: CodexReviewBackendModel.Account.Kind?
 
     package init(
         jobID: String,
         sessionID: String,
         request: CodexReviewAPI.Start.Request,
         model: String? = nil,
-        daybreak: Bool? = nil,
-        originalAccountKind: CodexReviewBackendModel.Account.Kind? = nil
+        daybreak: Bool? = nil
     ) {
         self.jobID = jobID
         self.sessionID = sessionID
         self.request = request
         self.model = model
         self.daybreak = daybreak
-        self.originalAccountKind = originalAccountKind
     }
 }
 }
 
 
 package extension CodexReviewBackendModel.Review {
+struct ProviderAccount: Codable, Equatable, Sendable {
+    package let provider: String
+    package let kind: CodexReviewBackendModel.Account.Kind?
+
+    package init(provider: String, kind: CodexReviewBackendModel.Account.Kind?) {
+        self.provider = provider
+        self.kind = kind
+    }
+}
+
 struct Run: Codable, Equatable, Sendable {
     package var attemptID: String
     package var threadID: String
     package var turnID: String?
     package var reviewThreadID: String?
     package var model: String?
+    package var providerAccount: ProviderAccount?
 
     enum CodingKeys: String, CodingKey {
         case attemptID
@@ -169,6 +177,7 @@ struct Run: Codable, Equatable, Sendable {
         case turnID
         case reviewThreadID
         case model
+        case providerAccount
     }
 
     package init(
@@ -176,13 +185,15 @@ struct Run: Codable, Equatable, Sendable {
         threadID: String,
         turnID: String? = nil,
         reviewThreadID: String? = nil,
-        model: String? = nil
+        model: String? = nil,
+        providerAccount: ProviderAccount? = nil
     ) {
         self.attemptID = attemptID
         self.threadID = threadID
         self.turnID = turnID
         self.reviewThreadID = reviewThreadID
         self.model = model
+        self.providerAccount = providerAccount
     }
 
     package init(from decoder: Decoder) throws {
@@ -192,6 +203,7 @@ struct Run: Codable, Equatable, Sendable {
         self.turnID = try container.decodeIfPresent(String.self, forKey: .turnID)
         self.reviewThreadID = try container.decodeIfPresent(String.self, forKey: .reviewThreadID)
         self.model = try container.decodeIfPresent(String.self, forKey: .model)
+        self.providerAccount = try container.decodeIfPresent(ProviderAccount.self, forKey: .providerAccount)
     }
 }
 }

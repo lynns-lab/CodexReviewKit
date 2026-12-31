@@ -118,11 +118,11 @@ package actor AppServerClient {
         )
     }
 
-    package func sendStartRequest<Request: AppServerAPI.Request>(
+    package func sendStartRequest<Request: AppServerAPI.Request, Context: Sendable>(
         _ request: Request,
-        prepareForDispatch: @escaping @Sendable (Request.Params) async throws -> Request.Params,
+        prepareForDispatch: @escaping @Sendable (Request.Params) async throws -> (Request.Params, Context),
         onOverload: @escaping @Sendable (JSONRPC.Error) async throws -> Void
-    ) async throws -> Request.Response {
+    ) async throws -> (response: Request.Response, context: Context) {
         try await performSend(
             method: Request.method,
             params: request.params,
@@ -142,8 +142,9 @@ package actor AppServerClient {
             params: request.params,
             responseType: Request.Response.self,
             scope: request.scope,
-            failureKind: .cleanup
-        )
+            failureKind: .cleanup,
+            prepareForDispatch: { ($0, ()) }
+        ).response
     }
 
     package func send<Params: Encodable & Sendable, Response: Decodable & Sendable>(
@@ -157,23 +158,24 @@ package actor AppServerClient {
             params: params,
             responseType: responseType,
             scope: scope,
-            failureKind: .none
-        )
+            failureKind: .none,
+            prepareForDispatch: { ($0, ()) }
+        ).response
     }
 
-    private func performSend<Params: Encodable & Sendable, Response: Decodable & Sendable>(
+    private func performSend<Params: Encodable & Sendable, Response: Decodable & Sendable, Context: Sendable>(
         method: String,
         params: Params,
         responseType: Response.Type,
         scope: AppServerAPI.RequestScope?,
         failureKind: FailureKind,
-        prepareForDispatch: (@Sendable (Params) async throws -> Params)? = nil,
+        prepareForDispatch: @escaping @Sendable (Params) async throws -> (Params, Context),
         onOverload: (@Sendable (JSONRPC.Error) async throws -> Void)? = nil
-    ) async throws -> Response {
+    ) async throws -> (response: Response, context: Context) {
         try await serializer.run(scope: scope) { [transport, encoder, decoder, self] in
             var retryAttempt = 0
             while true {
-                let dispatchParams = try await prepareForDispatch?(params) ?? params
+                let (dispatchParams, context) = try await prepareForDispatch(params)
                 let encodedParams = try encoder.encode(dispatchParams)
                 let requestID = await self.allocateRequestID()
                 // Request params can contain credentials, including account/login/start API keys.
@@ -230,7 +232,7 @@ package actor AppServerClient {
                         }
                     }
                     logger.debug("JSON-RPC response \(requestID, privacy: .public) <- \(method, privacy: .public)")
-                    return response
+                    return (response, context)
                 } catch let error as JSONRPC.Error {
                     guard Self.isAppServerOverload(error),
                           let delay = overloadRetryDelay(retryAttempt)

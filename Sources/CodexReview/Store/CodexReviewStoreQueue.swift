@@ -5,7 +5,6 @@ package final class QueuedReviewStart {
     package let ordinal: UInt64
     package let request: CodexReviewAPI.Start.Request
     private let selection: CodexReviewSettingsService.ReviewSelection
-    var originalAccountKind: CodexReviewBackendModel.Account.Kind?
     package var model: String? { selection.model }
     var daybreak: Bool? { selection.daybreak }
     var needsModelCatalog: Bool { selection.isPending || daybreak != nil }

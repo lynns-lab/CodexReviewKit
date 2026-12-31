@@ -3008,12 +3008,13 @@ struct AppServerClientTests {
             try await store.reviewCatalog()
         })
         let run = CodexReviewBackendModel.Review.Run(
-            threadID: "thread", turnID: "prior", reviewThreadID: "thread", model: "shared"
+            threadID: "thread", turnID: "prior", reviewThreadID: "thread", model: "shared",
+            providerAccount: .init(provider: "original", kind: apiKey ? .apiKey : .chatGPT)
         )
         let handoff = try await makeResolvedRecoveryHandoffForTesting(backend, run: run)
         _ = try await backend.resumeReviewRecovery(handoff, request: .init(
             jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
-            model: "shared", daybreak: true, originalAccountKind: apiKey ? .apiKey : .chatGPT
+            model: "shared", daybreak: true
         ), admission: ReviewStartAdmission())
         let requests = await transport.recordedRequests()
         let turn = try #require(requests.first { $0.method == "turn/start" })
@@ -3055,15 +3056,33 @@ struct AppServerClientTests {
             reviewCatalog: { [catalog] in (nil, catalog) }
         )
 
-        _ = try await backend.startReview(.init(
+        let request = CodexReviewBackendModel.Review.Start(
             jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
             model: requested.model, daybreak: true
-        ), admission: ReviewStartAdmission())
+        )
+        let started = try await backend.startReview(request, admission: ReviewStartAdmission())
 
         let turn = try #require(await transport.recordedRequests().first { $0.method == "turn/start" })
         let params = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params)
         #expect(params.cyberAccessProgram == (providerChanged ? nil : .daybreakRed))
         #expect(await transport.recordedRequests().contains { $0.method == "experimentalFeature/list" } == providerChanged)
+
+        if providerChanged {
+            // The thread's provider is no longer the default when it resumes.
+            let handoff = try await makeResolvedRecoveryHandoffForTesting(backend, run: started.run)
+            await transport.enqueueRawResponse(Data(#"{"modelProvider":"openai"}"#.utf8), for: "thread/resume")
+            await transport.enqueueRawResponse(Data(#"{"config":{"model_provider":"external"}}"#.utf8), for: "config/read")
+            try await transport.enqueue(AppServerAPI.Model.List.Response(data: [resolved]), for: "model/list")
+            await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+            await transport.enqueueRawResponse(Data("""
+            {"data":[{"name":"api_key_cyber_access_programs","enabled":false}],"nextCursor":null}
+            """.utf8), for: "experimentalFeature/list")
+            try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "resumed"), for: "turn/start")
+            _ = try await backend.resumeReviewRecovery(handoff, request: request, admission: ReviewStartAdmission())
+            let retry = try #require(await transport.recordedRequests().last { $0.method == "turn/start" })
+            #expect(try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: retry.params).cyberAccessProgram == nil)
+            #expect(await transport.recordedRequests().count { $0.method == "experimentalFeature/list" } == 2)
+        }
     }
 
     @Test func appServerStartupResponsesDecodeNestedThreadAndTurnObjects() async throws {

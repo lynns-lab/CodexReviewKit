@@ -205,8 +205,7 @@ extension CodexReviewStore {
             sessionID: job.sessionID,
             request: start.request,
             model: model,
-            daybreak: start.daybreak,
-            originalAccountKind: start.originalAccountKind
+            daybreak: start.daybreak
         )
     }
 
@@ -249,7 +248,6 @@ extension CodexReviewStore {
         do {
             try await waitForModelCatalog(ifNeeded: start.needsModelCatalog)
             guard !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
-            start.originalAccountKind = backend.currentSettingsSnapshot.catalogAccount.kind
             let request = reviewStartRequest(for: job, start: start, model: start.model)
             let backendAttempt = try await backend.startReview(
                 request,
