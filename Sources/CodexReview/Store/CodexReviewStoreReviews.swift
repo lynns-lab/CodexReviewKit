@@ -181,9 +181,9 @@ extension CodexReviewStore {
         }
     }
 
-    package func reviewModel(named model: String) async throws -> CodexReviewSettings.ModelCatalogItem? {
+    package func reviewCatalog() async throws -> (revision: UUID?, snapshot: CodexReviewSettings.Snapshot) {
         try await waitForModelCatalog()
-        return settings.models.first { $0.model == model }
+        return (modelCatalogRevision, backend.currentSettingsSnapshot)
     }
 
     private func waitForModelCatalog(ifNeeded needsCatalog: Bool = true) async throws {

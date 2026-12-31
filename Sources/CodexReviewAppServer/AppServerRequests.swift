@@ -703,17 +703,28 @@ struct Snapshot: Codable, Equatable, Sendable {
     private var modelProvider: String?
     private var modelProviders: [String: Provider]?
 
-    // Command-backed authentication reports no account. Only the presence of
-    // the active provider's auth configuration matters here.
+    // Provider credentials may not appear in account/read. Discard their values
+    // during decoding, including the command arguments and bearer token.
     private struct Provider: Codable, Equatable, Sendable {
-        struct CommandAuthentication: Codable, Equatable, Sendable {}
+        struct Presence: Codable, Equatable, Sendable {
+            init(from _: any Decoder) {}
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case auth, capabilities
+            case envKey = "env_key"
+            case bearerToken = "experimental_bearer_token"
+        }
+
         struct Capabilities: Codable, Equatable, Sendable {
             let cyberAccessPrograms: Bool?
             enum CodingKeys: String, CodingKey {
                 case cyberAccessPrograms = "cyber_access_programs"
             }
         }
-        let auth: CommandAuthentication?
+        let auth: Presence?
+        let envKey: Presence?
+        let bearerToken: Presence?
         let capabilities: Capabilities?
     }
 
@@ -723,8 +734,9 @@ struct Snapshot: Codable, Equatable, Sendable {
         modelProviders?[provider]?.capabilities?.cyberAccessPrograms ?? (provider == "openai")
     }
 
-    func usesCommandAuthentication(for provider: String) -> Bool {
-        modelProviders?[provider]?.auth != nil
+    func usesProviderCredentials(for provider: String) -> Bool {
+        guard let configured = modelProviders?[provider] else { return false }
+        return configured.auth != nil || configured.envKey != nil || configured.bearerToken != nil
     }
 
     package struct Features: Codable, Equatable, Sendable {

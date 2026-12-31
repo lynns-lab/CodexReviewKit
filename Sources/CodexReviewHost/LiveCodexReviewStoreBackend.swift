@@ -399,12 +399,12 @@ public extension CodexReviewStore {
                 mcpPortOwnerResolver: mcpPortOwnerResolver,
                 mcpHTTPServerBindChecker: mcpHTTPServerBindChecker,
                 shutdownCleanupTimeout: shutdownCleanupTimeout,
-                appServerRuntimeFactory: { codexHomeURL, executableURL, reviewModel in
+                appServerRuntimeFactory: { codexHomeURL, executableURL, reviewCatalog in
                     let transport = try await resolvedTransportFactory(codexHomeURL, executableURL)
                     let client = AppServerClient(transport: transport)
                     return .init(
                         client: client,
-                        backend: AppServerCodexReviewBackend(client: client, reviewModel: reviewModel)
+                        backend: AppServerCodexReviewBackend(client: client, reviewCatalog: reviewCatalog)
                     )
                 }
             ),
@@ -913,7 +913,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     }
 
     private static func makeAppServerRuntimeFactory() -> ResolvedAppServerRuntimeFactory {
-        { codexHomeURL, executableURL, reviewModel in
+        { codexHomeURL, executableURL, reviewCatalog in
             let processRuntime = try await Task.detached(priority: .userInitiated) {
                 // The configuration probe can wait on `codex app-server --help`; keep it off the MainActor.
                 let configuration = AppServerProcessTransport.Configuration(
@@ -931,7 +931,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 client: client,
                 backend: AppServerCodexReviewBackend(
                     client: client,
-                    reviewModel: reviewModel,
+                    reviewCatalog: reviewCatalog,
                     threadStartPermissionStrategy: processRuntime.threadStartPermissionStrategy
                 )
             )
@@ -1051,8 +1051,9 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             executable = try await resolveExecutable()
         }
         try Task.checkCancellation()
-        let runtime = try await appServerRuntimeFactory(home, executable.url) { [weak self] model in
-            try await self?.attachedStore?.reviewModel(named: model)
+        let runtime = try await appServerRuntimeFactory(home, executable.url) { [weak self] in
+            guard let store = self?.attachedStore else { throw CancellationError() }
+            return try await store.reviewCatalog()
         }
         return (runtime, executable)
     }
@@ -4292,7 +4293,7 @@ private struct LoginRuntime: Sendable {
 private typealias ResolvedAppServerRuntimeFactory = @MainActor @Sendable (
     URL,
     URL,
-    @escaping AppServerCodexReviewBackend.ReviewModelLookup
+    @escaping AppServerCodexReviewBackend.ReviewCatalogLookup
 ) async throws -> AppServerRuntime
 
 private struct AppServerAccountLoginCompletedNotification: Decodable, Equatable, Sendable {

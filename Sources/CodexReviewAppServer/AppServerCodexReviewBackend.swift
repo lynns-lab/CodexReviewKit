@@ -263,10 +263,12 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
 
     private static let reviewPermissionProfileID = ":danger-full-access"
 
-    package typealias ReviewModelLookup = @MainActor @Sendable (String) async throws -> CodexReviewSettings.ModelCatalogItem?
+    package typealias ReviewCatalogLookup = @MainActor @Sendable () async throws -> (
+        revision: UUID?, snapshot: CodexReviewSettings.Snapshot
+    )
 
     private let client: AppServerClient
-    private let reviewModel: ReviewModelLookup
+    private let reviewCatalog: ReviewCatalogLookup
     private let threadStartPermissionStrategy: AppServerAPI.Thread.Start.PermissionStrategy
     private let ingestionDiagnosticRecorder: any ReviewIngestionDiagnosticRecording
     private let cleanupRequestTimeout: Duration
@@ -298,14 +300,14 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
 
     package init(
         client: AppServerClient,
-        reviewModel: @escaping ReviewModelLookup = { _ in nil },
+        reviewCatalog: @escaping ReviewCatalogLookup = { (nil, .init()) },
         threadStartPermissionStrategy: AppServerAPI.Thread.Start.PermissionStrategy = .modernPermissions,
         ingestionDiagnosticRecorder: any ReviewIngestionDiagnosticRecording = OSLogReviewIngestionDiagnosticRecorder(),
         cleanupRequestTimeout: Duration = .seconds(30),
         cleanupRequestSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.client = client
-        self.reviewModel = reviewModel
+        self.reviewCatalog = reviewCatalog
         self.threadStartPermissionStrategy = threadStartPermissionStrategy
         self.ingestionDiagnosticRecorder = ingestionDiagnosticRecorder
         self.cleanupRequestTimeout = cleanupRequestTimeout
@@ -381,6 +383,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             serviceTier: config.serviceTier.map(CodexReviewSettings.ServiceTier.init(rawValue:)),
             daybreak: config.daybreak
         )
+        settings.modelProvider = config.activeModelProvider
         await onConfiguration?(settings)
         settings.models = try await readAvailableModels(config: config, accountKind: accountKind)
         settings.catalogDefaultModel = settings.models.first(where: \.isDefault)?.model
@@ -393,8 +396,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         modelProvider: String? = nil
     ) async throws -> [CodexReviewSettings.ModelCatalogItem] {
         let provider = modelProvider ?? config.activeModelProvider
-        let requiresAPIKeyForwarding = accountKind == .apiKey || config.usesCommandAuthentication(for: provider)
-        var models = try await readModelCatalog(modelProvider: modelProvider)
+        let requiresAPIKeyForwarding = accountKind == .apiKey || config.usesProviderCredentials(for: provider)
+        var models = try await readModelCatalog(modelProvider: provider)
         let needsProgramRequirements = requiresAPIKeyForwarding && models.contains { !$0.supportedCyberAccessPrograms.isEmpty }
         var limits: AppServerAPI.Config.RequirementsRequest.Response?
         if needsProgramRequirements || models.contains(where: { !$0.serviceTiers.isEmpty }) {
@@ -416,7 +419,6 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             policy = .enabled
         }
         for index in models.indices {
-            models[index].modelProvider = provider
             models[index].programPolicy = policy
             for option in models[index].serviceTiers.indices {
                 let tier = models[index].serviceTiers[option].id.rawValue
@@ -650,29 +652,39 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         model: String?, daybreak: Bool?, threadID: String? = nil, modelProvider: String? = nil
     ) async throws -> CodexReviewSettings.CyberAccessProgram? {
         guard let model, let daybreak else { return nil }
-        let current = try await reviewModel(model)
-        // A resumed thread can still use a different provider's catalog.
-        if let modelProvider, current?.modelProvider != modelProvider, let threadID {
-            let config = try await client.send(AppServerAPI.Config.Read.Request()).config
-            guard config.supportsCyberAccessPrograms(for: modelProvider) else { return nil }
-            let models = try await readAvailableModels(
-                config: config, accountKind: try await readAuth()?.kind, modelProvider: modelProvider
-            )
-            guard let item = models.first(where: { $0.model == model }) else { return nil }
-            if case .apiKey = item.programPolicy {
-                let enabled = try await allowsAPIKeyPrograms(threadID: threadID)
-                return item.cyberAccessProgram(daybreak: daybreak, threadForwarding: enabled)
+        while true {
+            let catalog = try await reviewCatalog()
+            let item = catalog.snapshot.models.first { $0.model == model }
+            guard let threadID else { return item?.cyberAccessProgram(daybreak: daybreak) }
+
+            // A resumed thread can still use a different provider's catalog.
+            // Recheck the same account and catalog revision after any server lookups.
+            let program: CodexReviewSettings.CyberAccessProgram?
+            do {
+                var resolved = item
+                if let modelProvider, modelProvider != catalog.snapshot.modelProvider {
+                    let config = try await client.send(AppServerAPI.Config.Read.Request()).config
+                    if config.supportsCyberAccessPrograms(for: modelProvider) {
+                        let models = try await readAvailableModels(
+                            config: config, accountKind: try await readAuth()?.kind, modelProvider: modelProvider
+                        )
+                        resolved = models.first { $0.model == model }
+                    } else {
+                        resolved = nil
+                    }
+                }
+                if let resolved, case .apiKey = resolved.programPolicy,
+                   let advertised = resolved.cyberAccessProgram(daybreak: daybreak, threadForwarding: true) {
+                    program = try await allowsAPIKeyPrograms(threadID: threadID) ? advertised : nil
+                } else {
+                    program = resolved?.cyberAccessProgram(daybreak: daybreak)
+                }
+            } catch {
+                guard try await reviewCatalog().revision != catalog.revision else { throw error }
+                continue
             }
-            return item.cyberAccessProgram(daybreak: daybreak)
+            if try await reviewCatalog().revision == catalog.revision { return program }
         }
-        guard let current else { return nil }
-        guard let threadID, case .apiKey = current.programPolicy,
-              current.cyberAccessProgram(daybreak: daybreak, threadForwarding: true) != nil else {
-            return current.cyberAccessProgram(daybreak: daybreak)
-        }
-        let enabled = try await allowsAPIKeyPrograms(threadID: threadID)
-        guard let latest = try await reviewModel(model), latest.modelProvider == current.modelProvider else { return nil }
-        return latest.cyberAccessProgram(daybreak: daybreak, threadForwarding: enabled)
     }
 
     private func allowsAPIKeyPrograms(threadID: String) async throws -> Bool {
@@ -2195,7 +2207,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         }
     }
 
-    private func readModelCatalog(modelProvider: String?) async throws -> [CodexReviewSettings.ModelCatalogItem] {
+    private func readModelCatalog(modelProvider: String) async throws -> [CodexReviewSettings.ModelCatalogItem] {
         var cursor: String?
         var models: [CodexReviewSettings.ModelCatalogItem] = []
         repeat {

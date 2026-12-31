@@ -172,7 +172,6 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         case apiKey(enabled: Bool)
     }
 
-    package var modelProvider = "openai"
     package var programPolicy: ProgramPolicy = .enabled
     package var supportedCyberAccessPrograms: [CyberAccessProgram]
 
@@ -395,6 +394,7 @@ struct Snapshot: Equatable, Sendable {
     }
 
     package var model: String?
+    package var modelProvider = "openai"
     private let globalModel: String?
     package var catalogDefaultModel: String?
     package var fallbackModel: String? { globalModel ?? catalogDefaultModel }

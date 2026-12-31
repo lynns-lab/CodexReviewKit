@@ -1869,8 +1869,8 @@ struct AppServerClientTests {
         #expect(settings.models.first?.isDefault == true)
     }
 
-    @Test(arguments: ["external", "openai", "default-off", "enabled", "disabled"])
-    func commandAuthenticationChecksOnlyTheSelectedProvider(provider: String) async throws {
+    @Test(arguments: ["external", "environment", "bearer", "openai", "default-off", "enabled", "disabled"])
+    func programEligibilityUsesTheSelectedProvider(provider: String) async throws {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)
         var model = makeModelCatalogItem(model: "model")
@@ -1878,6 +1878,8 @@ struct AppServerClientTests {
         await transport.enqueueRawResponse(Data("""
         {"config":{"model_provider":"\(provider)","model_providers":{
                    "external":{"auth":{"command":"test-helper"},"capabilities":{"cyber_access_programs":true}},
+                   "environment":{"env_key":"TEST_KEY","capabilities":{"cyber_access_programs":true}},
+                   "bearer":{"experimental_bearer_token":"example","capabilities":{"cyber_access_programs":true}},
                    "default-off":{}, "enabled":{"capabilities":{"cyber_access_programs":true}},
                    "disabled":{"capabilities":{"cyber_access_programs":false}}},
                    "features":{"api_key_cyber_access_programs":false}}}
@@ -1888,6 +1890,9 @@ struct AppServerClientTests {
         let snapshot = try await backend.readSettings(for: nil)
         let supportsPrograms = provider == "openai" || provider == "enabled"
         #expect(snapshot.models.first?.daybreakProgram == (supportsPrograms ? .daybreakBlue : nil))
+        let list = try #require(await transport.recordedRequests().first { $0.method == "model/list" })
+        let query = try #require(JSONSerialization.jsonObject(with: list.params) as? [String: Any])
+        #expect(query["modelProvider"] as? String == provider)
     }
 
     @Test func apiKeyCatalogNeedsForwardingSupportToRequestPrograms() async throws {
@@ -2334,7 +2339,7 @@ struct AppServerClientTests {
                 settings.loadForTesting(snapshot: .init(model: "model", models: [model]))
             }
         })
-        let backend = AppServerCodexReviewBackend(client: client, reviewModel: { _ in settings.effectiveModelItem })
+        let backend = AppServerCodexReviewBackend(client: client, reviewCatalog: { (nil, .init(models: settings.models)) })
         _ = try await backend.startReview(.init(
             jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
             model: "model", daybreak: true
@@ -2847,8 +2852,8 @@ struct AppServerClientTests {
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn-1"), for: "turn/start")
         var model = makeModelCatalogItem(model: "gpt-5.5")
         model.supportedCyberAccessPrograms = [.standard, .daybreakBlue]
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewModel: { [model] name in
-            name == model.model ? model : nil
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { [model] in
+            (nil, .init(models: [model]))
         })
         let run = try await backend.startReview(.init(
             jobID: "job-1",
@@ -2882,8 +2887,8 @@ struct AppServerClientTests {
         try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
         await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
         let settings = SettingsStore(snapshot: .init())
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewModel: { _ in
-            settings.effectiveModelItem
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: {
+            (nil, .init(models: settings.models))
         })
         settings.loadForTesting(snapshot: try await backend.readSettings(for: resume ? nil : .apiKey))
         await transport.enqueueRawResponse(Data("""
@@ -2929,8 +2934,8 @@ struct AppServerClientTests {
         try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
         await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
         let settings = SettingsStore(snapshot: .init())
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewModel: { _ in
-            settings.effectiveModelItem
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: {
+            (nil, .init(models: settings.models))
         })
         settings.loadForTesting(snapshot: try await backend.readSettings(for: .apiKey))
         await transport.enqueueFailure(.closed, for: "experimentalFeature/list")
@@ -2964,25 +2969,43 @@ struct AppServerClientTests {
         if !resume { #expect(methods.contains("thread/delete")) }
     }
 
-    @Test func resumedThreadUsesItsOwnProviderCatalog() async throws {
+    @Test(arguments: [true, false])
+    @MainActor func resumedThreadUsesItsOwnProviderCatalog(offersDaybreak: Bool) async throws {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)
         await transport.enqueueRawResponse(Data(#"{"model":"shared","modelProvider":"original"}"#.utf8), for: "thread/resume")
-        await transport.enqueueRawResponse(Data("""
-        {"config":{"model_provider":"openai","model_providers":{"original":{"capabilities":{"cyber_access_programs":true}}}}}
-        """.utf8), for: "config/read")
-        try await transport.enqueue(
-            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "test@example.com", planType: "pro")),
-            for: "account/read"
-        )
-        await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
         var current = makeModelCatalogItem(model: "shared")
         current.supportedCyberAccessPrograms = [.daybreakBlue]
+        let store = CodexReviewStore.makeTestingStore(backend: TestingCodexReviewStoreBackend(
+            reviewBackend: FakeCodexReviewBackend(), seed: .init(initialSettingsSnapshot: .init(models: [current]))
+        ))
+        func enqueueCatalog(_ model: CodexReviewSettings.ModelCatalogItem) async throws {
+            await transport.enqueueRawResponse(Data("""
+            {"config":{"model_provider":"openai","model_providers":{"original":{"capabilities":{"cyber_access_programs":true}}}}}
+            """.utf8), for: "config/read")
+            try await transport.enqueue(
+                AppServerAPI.Account.Read.Response(account: offersDaybreak ? .chatGPT(email: "test@example.com", planType: "pro") : .apiKey),
+                for: "account/read"
+            )
+            await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+            try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+        }
+        if offersDaybreak {
+            try await enqueueCatalog(current)
+            await transport.beforeReturningNextResponse(method: "model/list") {
+                await MainActor.run {
+                    let refresh = store.beginModelCatalogRefresh()
+                    store.finishModelCatalogRefresh(refresh)
+                }
+            }
+        }
         var original = current
-        original.supportedCyberAccessPrograms = [.daybreakRed]
-        try await transport.enqueue(AppServerAPI.Model.List.Response(data: [original]), for: "model/list")
+        original.supportedCyberAccessPrograms = offersDaybreak ? [.daybreakRed] : [.standard]
+        try await enqueueCatalog(original)
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn"), for: "turn/start")
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewModel: { [current] _ in current })
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: {
+            try await store.reviewCatalog()
+        })
         let run = CodexReviewBackendModel.Review.Run(
             threadID: "thread", turnID: "prior", reviewThreadID: "thread", model: "shared"
         )
@@ -2993,7 +3016,9 @@ struct AppServerClientTests {
         ), admission: ReviewStartAdmission())
         let requests = await transport.recordedRequests()
         let turn = try #require(requests.first { $0.method == "turn/start" })
-        #expect(try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params).cyberAccessProgram == .daybreakRed)
+        let program = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params).cyberAccessProgram
+        #expect(program == (offersDaybreak ? .daybreakRed : nil))
+        #expect(!requests.contains { $0.method == "experimentalFeature/list" })
         let list = try #require(requests.first { $0.method == "model/list" })
         let query = try #require(JSONSerialization.jsonObject(with: list.params) as? [String: Any])
         #expect(query["modelProvider"] as? String == "original")
@@ -3010,7 +3035,7 @@ struct AppServerClientTests {
         resolved.supportedCyberAccessPrograms = [.standard, .daybreakRed]
         let backend = AppServerCodexReviewBackend(
             client: .init(transport: transport),
-            reviewModel: { [requested, resolved] name in [requested, resolved].first { $0.model == name } }
+            reviewCatalog: { [requested, resolved] in (nil, .init(models: [requested, resolved])) }
         )
 
         _ = try await backend.startReview(.init(
@@ -4030,8 +4055,8 @@ struct AppServerClientTests {
         try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn-2"), for: "turn/start")
         var model = makeModelCatalogItem(model: "resumed")
         model.supportedCyberAccessPrograms = [.daybreakRed]
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewModel: { [model] name in
-            name == model.model ? model : nil
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { [model] in
+            (nil, .init(models: [model]))
         })
         let run = CodexReviewBackendModel.Review.Run(
             threadID: "thread-1",

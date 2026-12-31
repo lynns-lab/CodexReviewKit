@@ -166,6 +166,7 @@ public final class CodexReviewStore {
     @ObservationIgnored package var reviewStartsAreSuspended = false
     @ObservationIgnored package var queuedReviewDispatchTask: Task<Void, Never>?
     private var pendingModelCatalogRefreshes: Set<UUID> = []
+    @ObservationIgnored private(set) var modelCatalogRevision: UUID?
 
     @ObservationIgnored package var runtimeStopDetachedReviewWorkerTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored package var reviewTerminalWaiters: [String: [ReviewTerminalWaiter]] = [:]
@@ -1806,6 +1807,7 @@ public final class CodexReviewStore {
 
     package func beginModelCatalogRefresh() -> UUID {
         let id = UUID()
+        modelCatalogRevision = id
         pendingModelCatalogRefreshes.insert(id)
         return id
     }
