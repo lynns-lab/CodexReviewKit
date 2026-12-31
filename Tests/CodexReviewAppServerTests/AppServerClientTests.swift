@@ -3009,13 +3009,14 @@ struct AppServerClientTests {
         })
         let run = CodexReviewBackendModel.Review.Run(
             threadID: "thread", turnID: "prior", reviewThreadID: "thread", model: "shared",
-            providerAccount: .init(provider: "original", kind: apiKey ? .apiKey : .chatGPT)
+            providerAccount: apiKey ? .init(provider: "original", kind: .apiKey) : nil
         )
         let handoff = try await makeResolvedRecoveryHandoffForTesting(backend, run: run)
-        _ = try await backend.resumeReviewRecovery(handoff, request: .init(
+        let resumed = try await backend.resumeReviewRecovery(handoff, request: .init(
             jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
             model: "shared", daybreak: true
         ), admission: ReviewStartAdmission())
+        #expect(resumed.run.providerAccount?.provider == "original")
         let requests = await transport.recordedRequests()
         let turn = try #require(requests.first { $0.method == "turn/start" })
         let program = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params).cyberAccessProgram

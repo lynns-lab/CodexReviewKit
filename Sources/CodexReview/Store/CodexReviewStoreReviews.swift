@@ -109,7 +109,7 @@ extension CodexReviewStore {
         let receipt = try makeHistoryStartReceipt(
             sessionID: sessionID,
             request: validatedRequest,
-            model: reviewSettings.model,
+            model: reviewSettings.model(in: backend.currentSettingsSnapshot),
             workAdmission: workAdmission
         )
         defer {
@@ -143,7 +143,7 @@ extension CodexReviewStore {
             targetSummary: started.target.displaySummary,
             target: started.target,
             core: .init(
-                run: .init(model: reviewSettings.model),
+                run: .init(model: reviewSettings.model(in: backend.currentSettingsSnapshot)),
                 lifecycle: .init(status: .queued),
                 output: .init(summary: "Review queued.")
             ),
@@ -248,7 +248,7 @@ extension CodexReviewStore {
         do {
             try await waitForModelCatalog(ifNeeded: start.needsModelCatalog)
             guard !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
-            let request = reviewStartRequest(for: job, start: start, model: start.model)
+            let request = reviewStartRequest(for: job, start: start, model: job.core.run.model)
             let backendAttempt = try await backend.startReview(
                 request,
                 admission: admission
@@ -1892,7 +1892,7 @@ extension CodexReviewStore {
         inputs: ReviewWorkerInputs
     ) async throws -> Int {
         let request = reviewStartRequest(
-            for: job, start: start, model: receipt.source.run.model ?? start.model
+            for: job, start: start, model: receipt.source.run.model ?? job.core.run.model
         )
         try requireRecoveryMutation(receipt, job: job, operation: "start staging")
         let admission = ReviewStartAdmission()

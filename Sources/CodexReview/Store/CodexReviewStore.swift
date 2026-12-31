@@ -1788,7 +1788,7 @@ public final class CodexReviewStore {
 
     package func requestModelCatalogRefresh(onlyIfInvalidated: Bool = false) {
         let refresh = beginModelCatalogRefresh()
-        settings.invalidateModelCatalog()
+        settings.invalidateModelCatalog(fallbackModel: backend.currentSettingsSnapshot.fallbackModel)
         guard startRegisteredStoreWork(
             kind: .settingsMutation("refresh"),
             cancelledBeforeEntry: .runFinalizer { store in store.finishModelCatalogRefresh(refresh) },

@@ -415,6 +415,7 @@ struct Snapshot: Equatable, Sendable {
     package var catalogAccount: CatalogAccount = .unresolved
     private let globalModel: String?
     package var catalogDefaultModel: String?
+    var configuredModel: String? { model ?? globalModel }
     package var fallbackModel: String? { globalModel ?? catalogDefaultModel }
     package var reasoningEffort: CodexReviewSettings.ReasoningEffort?
     package var serviceTier: CodexReviewSettings.ServiceTier?

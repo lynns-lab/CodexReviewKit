@@ -725,8 +725,10 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test(arguments: [nil, "removed"] as [String?])
-    func catalogRefreshKeepsTheDefaultAndRechecksPendingChoices(previousGlobalModel: String?) async throws {
+    @Test(arguments: [nil, "removed"] as [String?], [true, false])
+    func catalogRefreshResolvesTheDefaultAndRechecksPendingChoices(
+        previousGlobalModel: String?, accountChanged: Bool
+    ) async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
@@ -747,11 +749,38 @@ struct CodexReviewHostTests {
             transport: transport
         )
         await store.start()
+        await transport.enqueueFailure(.responseError(code: -32603, message: "Account unavailable"), for: "account/read")
+        let failure = try await transport.emitServerNotification(method: "account/updated", params: EmptyResponse())
+        await store.waitForLiveAuthNotificationCompletionForTesting(failure)
+        #expect(store.settings.effectiveModel == previousGlobalModel)
+        #expect(store.settings.lastErrorMessage?.contains("Account unavailable") == true)
+
+        try await transport.enqueue(
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "review@example.com", planType: "pro")),
+            for: "account/read"
+        )
+        try await transport.enqueue(
+            AppServerAPI.Config.Read.Response(config: .init(model: previousGlobalModel, daybreak: true)), for: "config/read"
+        )
+        try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+        await store.refreshSettings()
         let gate = AsyncGate()
         await transport.holdNext(method: "model/list", gate: gate)
         try await transport.enqueue(AppServerAPI.Config.Read.Response(config: config), for: "config/read")
         try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
-        try await transport.emitServerNotification(method: "model/list/changed", params: ["modelProvider": "openai"])
+        if accountChanged {
+            try await transport.enqueue(
+                AppServerAPI.Account.Read.Response(account: .chatGPT(email: "new@example.com", planType: "plus")),
+                for: "account/read"
+            )
+            try await transport.enqueue(
+                AppServerAPI.Account.RateLimits.Response(rateLimits: .init(limitID: "codex")),
+                for: "account/rateLimits/read"
+            )
+            try await transport.emitServerNotification(method: "account/updated", params: EmptyResponse())
+        } else {
+            try await transport.emitServerNotification(method: "model/list/changed", params: ["modelProvider": "openai"])
+        }
         await transport.waitForActiveRequests(method: "model/list")
         await store.updateSettingsReasoningEffort(.high)
         try await enqueueLiveRouteReviewStartResponses(transport, threadID: "thread", turnID: "turn", model: model.model)
@@ -759,7 +788,7 @@ struct CodexReviewHostTests {
         let review = try await store.startReview(
             sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
         )
-        #expect(review.core.run.model == model.model)
+        #expect(review.core.run.model == (accountChanged ? nil : model.model))
         await gate.open()
         try #require(await StoreSnapshotProbe(store: store).waitUntil {
             $0.job(review.jobID)?.activeRun?.turnID == "turn"

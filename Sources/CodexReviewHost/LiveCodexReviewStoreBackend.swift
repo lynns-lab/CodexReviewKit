@@ -1337,7 +1337,9 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             return
         }
         if catalogRead != .idle { catalogRead = .invalidated }
-        attachedStore?.settings.invalidateModelCatalog(errorMessage: errorMessage)
+        attachedStore?.settings.invalidateModelCatalog(
+            fallbackModel: currentSettingsSnapshot.fallbackModel, errorMessage: errorMessage
+        )
     }
 
     func refreshSettings() async throws -> CodexReviewSettings.Snapshot {

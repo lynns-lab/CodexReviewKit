@@ -4,8 +4,7 @@ import Foundation
 package final class QueuedReviewStart {
     package let ordinal: UInt64
     package let request: CodexReviewAPI.Start.Request
-    private let selection: CodexReviewSettingsService.ReviewSelection
-    package var model: String? { selection.model }
+    let selection: CodexReviewSettingsService.ReviewSelection
     var daybreak: Bool? { selection.daybreak }
     var needsModelCatalog: Bool { selection.isPending || daybreak != nil }
     package let admission: ReviewStartAdmission
@@ -107,11 +106,11 @@ extension CodexReviewStore {
             do {
                 if let preparationFailure { throw preparationFailure }
                 let startedAt = clock.now()
-                job.core.run.model = next.start.model
+                job.core.run.model = next.start.selection.model(in: backend.currentSettingsSnapshot)
                 job.core.lifecycle.start(at: startedAt)
                 job.core.output.summary = "Review started."
                 do {
-                    try await persistReviewExecutionStart(id: next.id, model: next.start.model, at: startedAt)
+                    try await persistReviewExecutionStart(id: next.id, model: job.core.run.model, at: startedAt)
                 } catch {
                     // The durable job is still queued when its execution-start write fails.
                     job.core.lifecycle.startedAt = nil

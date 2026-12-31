@@ -679,7 +679,10 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
                 var resolved = item
                 if let modelProvider = modelProvider ?? previousAccount?.provider,
                    modelProvider != catalog.snapshot.modelProvider {
-                    account = previousAccount?.provider == modelProvider ? previousAccount : nil
+                    account = .init(
+                        provider: modelProvider,
+                        kind: previousAccount?.provider == modelProvider ? previousAccount?.kind : nil
+                    )
                     let config = try await client.send(AppServerAPI.Config.Read.Request()).config
                     if config.supportsCyberAccessPrograms(for: modelProvider) {
                         // account/read describes only the current default provider.

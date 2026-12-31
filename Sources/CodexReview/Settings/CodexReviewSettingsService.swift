@@ -253,12 +253,12 @@ package final class CodexReviewSettingsService {
 
     @MainActor
     package final class ReviewSelection {
-        private(set) var model: String?
+        private var configuredModel: String?
         private(set) var daybreak: Bool?
         private(set) var isPending = true
 
         fileprivate init(knownModel: String?) {
-            model = knownModel
+            configuredModel = knownModel
         }
 
         fileprivate init(snapshot: CodexReviewSettings.Snapshot) {
@@ -266,9 +266,15 @@ package final class CodexReviewSettingsService {
         }
 
         fileprivate func resolve(_ snapshot: CodexReviewSettings.Snapshot) {
-            model = snapshot.model ?? snapshot.fallbackModel
+            configuredModel = snapshot.configuredModel
             daybreak = snapshot.daybreak
             isPending = false
+        }
+
+        // Explicit selections belong to the accepted job. The catalog default
+        // belongs to the account that executes it.
+        func model(in snapshot: CodexReviewSettings.Snapshot) -> String? {
+            configuredModel ?? (isPending ? nil : snapshot.catalogDefaultModel)
         }
     }
 

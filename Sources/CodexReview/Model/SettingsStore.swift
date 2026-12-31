@@ -67,7 +67,8 @@ package final class SettingsStore {
         effectiveModelItem?.cyberAccessProgram(daybreak: selectedDaybreak)
     }
 
-    package func invalidateModelCatalog(errorMessage: String? = nil) {
+    package func invalidateModelCatalog(fallbackModel: String?, errorMessage: String? = nil) {
+        self.fallbackModel = fallbackModel
         models.removeAll()
         lastErrorMessage = errorMessage
         isLoading = errorMessage == nil
