@@ -703,23 +703,30 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
                         item = nil
                     }
                 }
-                if daybreak == false, let item, item.requiresDaybreak {
-                    throw CodexReviewAPI.Error.invalidArguments(
-                        "\(item.model) requires Daybreak. Choose Daybreak or a model that supports Standard."
-                    )
-                }
-                if let item, case .apiKey = item.programPolicy,
-                   let advertised = item.cyberAccessProgram(daybreak: daybreak, threadForwarding: true) {
-                    program = try await allowsAPIKeyPrograms(threadID: threadID) ? advertised : nil
-                } else {
-                    program = item?.cyberAccessProgram(daybreak: daybreak)
-                }
+                program = try await turnProgram(for: item, daybreak: daybreak, threadID: threadID)
             } catch {
                 guard try await reviewCatalog(nil).revision != catalog.revision else { throw error }
                 continue
             }
             if try await reviewCatalog(nil).revision == catalog.revision { return (resolvedModel, program, account) }
         }
+    }
+
+    private func turnProgram(
+        for item: CodexReviewSettings.ModelCatalogItem?, daybreak: Bool?, threadID: String
+    ) async throws -> CodexReviewSettings.CyberAccessProgram? {
+        guard let item, let daybreak else { return nil }
+        let program = item.cyberAccessProgram(daybreak: daybreak, threadForwarding: true)
+        let standardUnavailable = !daybreak && item.requiresDaybreak
+        if case .apiKey = item.programPolicy, program != nil || standardUnavailable {
+            guard try await allowsAPIKeyPrograms(threadID: threadID) else { return nil }
+        }
+        if standardUnavailable {
+            throw CodexReviewAPI.Error.invalidArguments(
+                "\(item.model) requires Daybreak. Choose Daybreak or a model that supports Standard."
+            )
+        }
+        return program
     }
 
     private func allowsAPIKeyPrograms(threadID: String) async throws -> Bool {

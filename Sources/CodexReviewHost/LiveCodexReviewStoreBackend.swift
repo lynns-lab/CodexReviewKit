@@ -1366,6 +1366,8 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                     }
                     pending.catalogState = .invalidated
                     currentSettingsSnapshot = pending
+                    // Configuration is authoritative even while model/list is outstanding.
+                    attachedStore?.settingsService.finishReviewSettingsReadback()
                     if case .confirmed(let kind) = pending.catalogAccount { return kind }
                     let kind = try await appServerBackend.readAuth()?.kind
                     guard catalogRead == .reading else { throw CancellationError() }

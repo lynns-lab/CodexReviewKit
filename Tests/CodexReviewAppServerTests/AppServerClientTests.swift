@@ -3036,11 +3036,18 @@ struct AppServerClientTests {
         #expect(query["modelProvider"] as? String == "original")
     }
 
-    @Test func standardSelectionDoesNotStartADaybreakOnlyTurn() async throws {
+    @Test(arguments: [nil, false, true] as [Bool?])
+    func standardSelectionRespectsThreadDaybreakRequirement(forwarding: Bool?) async throws {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)
         var model = makeModelCatalogItem(model: "required")
         model.supportedCyberAccessPrograms = [.daybreakRed]
+        if let forwarding {
+            model.programPolicy = .apiKey(enabled: !forwarding)
+            await transport.enqueueRawResponse(Data("""
+            {"data":[{"name":"api_key_cyber_access_programs","enabled":\(forwarding)}],"nextCursor":null}
+            """.utf8), for: "experimentalFeature/list")
+        }
         let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { [model] _ in
             (nil, .init(models: [model]))
         })
@@ -3051,15 +3058,23 @@ struct AppServerClientTests {
         try await transport.enqueue(
             AppServerAPI.Thread.Unsubscribe.Response(status: .unsubscribed), for: "thread/unsubscribe"
         )
-        await #expect(throws: CodexReviewAPI.Error.self) {
-            _ = try await backend.startReview(.init(
-                jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
-                model: "requested", daybreak: false
-            ), admission: ReviewStartAdmission())
+        let request = CodexReviewBackendModel.Review.Start(
+            jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
+            model: "requested", daybreak: false
+        )
+        if forwarding == false {
+            _ = try await backend.startReview(request, admission: ReviewStartAdmission())
+            let turn = try #require(await transport.recordedRequests().first { $0.method == "turn/start" })
+            #expect(try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params).cyberAccessProgram == nil)
+        } else {
+            await #expect(throws: CodexReviewAPI.Error.self) {
+                _ = try await backend.startReview(request, admission: ReviewStartAdmission())
+            }
+            let methods = await transport.recordedRequests().map(\.method)
+            #expect(!methods.contains("turn/start"))
+            #expect(methods.contains("thread/delete"))
         }
-        let methods = await transport.recordedRequests().map(\.method)
-        #expect(!methods.contains("turn/start"))
-        #expect(methods.contains("thread/delete"))
+        #expect(await transport.recordedRequests().contains { $0.method == "experimentalFeature/list" } == (forwarding != nil))
     }
 
     @Test func failedAccountRefreshKeepsTheThreadAccountForRecovery() async throws {

@@ -603,8 +603,8 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test(arguments: [true, false])
-    func modelReadbackResolvesQueuedReviewModel(clearOverride: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func modelReadbackResolvesQueuedReviewModel(clearOverride: Bool, afterConfigRead: Bool) async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
@@ -624,7 +624,8 @@ struct CodexReviewHostTests {
         )
         await store.start()
         let gate = AsyncGate()
-        await transport.holdNext(method: "config/read", gate: gate)
+        let pending = afterConfigRead ? "model/list" : "config/read"
+        await transport.holdNext(method: pending, gate: gate)
         let status = clearOverride ? "ok" : "okOverridden"
         await transport.enqueueRawResponse(Data(#"{"status":"\#(status)"}"#.utf8), for: "config/batchWrite")
         try await transport.enqueue(
@@ -635,14 +636,14 @@ struct CodexReviewHostTests {
             if clearOverride { await store.clearSettingsModelOverride() }
             else { await store.updateSettingsModel(model.model) }
         }
-        await transport.waitForActiveRequests(method: "config/read")
+        await transport.waitForActiveRequests(method: pending)
         try await enqueueLiveRouteReviewStartResponses(transport, threadID: "thread", turnID: "turn")
         try await enqueueReviewCleanupResponses(transport)
         let review = try await store.startReview(
             sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
         )
         #expect(review.core.lifecycle.status == .queued)
-        #expect(review.core.run.model == nil)
+        #expect(review.core.run.model == (afterConfigRead ? model.model : nil))
         await gate.open()
         await update.value
         try #require(await StoreSnapshotProbe(store: store).waitUntil {
@@ -651,7 +652,7 @@ struct CodexReviewHostTests {
         let start = try #require(await transport.recordedRequests().first { $0.method == "thread/start" })
         let params = try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: start.params)
         #expect(params.model == model.model)
-        #expect(params.daybreakEnabled == true)
+        #expect(params.daybreakEnabled == !afterConfigRead)
         try await emitInterruptedTurn(transport, threadID: "thread", turnID: "turn", message: "Finished test")
         let finished = try await store.awaitReview(sessionID: "client", jobID: review.jobID, timeout: .seconds(2))
         #expect(finished.core.run.model == model.model)
