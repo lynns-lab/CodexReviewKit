@@ -1875,13 +1875,14 @@ struct AppServerClientTests {
         try await enqueueInitialize(transport)
         var model = makeModelCatalogItem(model: "model")
         model.supportedCyberAccessPrograms = [.standard, .daybreakBlue]
+        if provider == "disabled" { model.serviceTiers.removeAll() }
         await transport.enqueueRawResponse(Data("""
         {"config":{"model_provider":"\(provider)","model_providers":{
                    "external":{"auth":{"command":"test-helper"},"capabilities":{"cyber_access_programs":true}},
                    "environment":{"env_key":"TEST_KEY","capabilities":{"cyber_access_programs":true}},
                    "bearer":{"experimental_bearer_token":"example","capabilities":{"cyber_access_programs":true}},
                    "default-off":{}, "enabled":{"capabilities":{"cyber_access_programs":true}},
-                   "disabled":{"capabilities":{"cyber_access_programs":false}}},
+                   "disabled":{"env_key":"TEST_KEY","capabilities":{"cyber_access_programs":false}}},
                    "features":{"api_key_cyber_access_programs":false}}}
         """.utf8), for: "config/read")
         try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
@@ -1890,6 +1891,7 @@ struct AppServerClientTests {
         let snapshot = try await backend.readSettings(for: nil)
         let supportsPrograms = provider == "openai" || provider == "enabled"
         #expect(snapshot.models.first?.daybreakProgram == (supportsPrograms ? .daybreakBlue : nil))
+        #expect(await transport.recordedRequests().contains { $0.method == "configRequirements/read" } == (provider != "disabled"))
         let list = try #require(await transport.recordedRequests().first { $0.method == "model/list" })
         let query = try #require(JSONSerialization.jsonObject(with: list.params) as? [String: Any])
         #expect(query["modelProvider"] as? String == provider)

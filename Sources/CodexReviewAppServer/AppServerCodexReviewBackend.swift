@@ -400,9 +400,11 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         modelProvider: String? = nil
     ) async throws -> [CodexReviewSettings.ModelCatalogItem] {
         let provider = modelProvider ?? config.activeModelProvider
+        let supportsPrograms = config.supportsCyberAccessPrograms(for: provider)
         let requiresAPIKeyForwarding = accountKind == .apiKey || config.authentication(for: provider) == .providerCredentials
         var models = try await readModelCatalog(modelProvider: provider)
-        let needsProgramRequirements = requiresAPIKeyForwarding && models.contains { !$0.supportedCyberAccessPrograms.isEmpty }
+        let needsProgramRequirements = supportsPrograms && requiresAPIKeyForwarding
+            && models.contains { !$0.supportedCyberAccessPrograms.isEmpty }
         var limits: AppServerAPI.Config.RequirementsRequest.Response?
         if needsProgramRequirements || models.contains(where: { !$0.serviceTiers.isEmpty }) {
             do {
@@ -414,8 +416,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         let independent = limits?.supportsIndependentSpeedModes == true
         let requiredFeatures = limits?.requirements?.featureRequirements
         let policy: CodexReviewSettings.ModelCatalogItem.ProgramPolicy
-        if !config.supportsCyberAccessPrograms(for: provider)
-            || (requiresAPIKeyForwarding && requiredFeatures?.apiKeyCyberAccessPrograms == false) {
+        if !supportsPrograms || (requiresAPIKeyForwarding && requiredFeatures?.apiKeyCyberAccessPrograms == false) {
             policy = .unavailable
         } else if requiresAPIKeyForwarding {
             policy = .apiKey(enabled: config.features?.apiKeyCyberAccessPrograms == true)
