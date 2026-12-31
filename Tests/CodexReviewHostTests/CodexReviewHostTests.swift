@@ -1884,6 +1884,58 @@ struct CodexReviewHostTests {
         #expect(params["apiKey"] as? String == sentinel)
     }
 
+    @Test func reviewWaitsForAPIKeyEligibilityWhenModelNotificationPrecedesAccountRead() async throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let transport = FakeJSONRPCTransport()
+        try await enqueueRuntimeStartResponses(transport, config: .init(reviewModel: "gpt-5", daybreak: true))
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": home.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            transport: transport
+        )
+        await store.start()
+        let accountRead = AsyncGate()
+        await transport.holdNext(method: "account/read", gate: accountRead)
+        try await transport.enqueue(AppServerAPI.Account.Login.Response.apiKey, for: "account/login/start")
+        try await transport.enqueue(AppServerAPI.Account.Read.Response(account: .apiKey), for: "account/read")
+        let key = try CodexReviewAPIKey(validating: "sk-test")
+        let login = Task { await store.signIn(apiKey: key) }
+        await transport.waitForActiveRequests(method: "account/read")
+        await enqueueSignedInModelCatalog(transport, apiKeyProgramsEnabled: false)
+        let change = try await transport.emitServerNotification(
+            method: "model/list/changed", params: ["modelProvider": "openai"]
+        )
+        await store.waitForLiveAuthNotificationCompletionForTesting(change)
+        try #require(await waitUntil(timeout: .seconds(2)) { !store.settings.isLoading })
+        #expect(store.isRefreshingModelCatalog)
+
+        try await enqueueLiveRouteReviewStartResponses(transport, threadID: "thread", turnID: "turn")
+        try await enqueueReviewCleanupResponses(transport)
+        let review = try await store.startReview(
+            sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
+        )
+        #expect(review.core.lifecycle.status == .queued)
+        await enqueueSignedInModelCatalog(transport, apiKeyProgramsEnabled: false)
+        await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        await accountRead.open()
+        await login.value
+        try #require(await StoreSnapshotProbe(store: store).waitUntil {
+            $0.job(review.jobID)?.activeRun?.turnID == "turn"
+        } != nil)
+        #expect(store.auth.selectedAccount?.kind == .apiKey)
+        #expect(!store.isRefreshingModelCatalog)
+        #expect(store.settings.effectiveCyberAccessProgram == nil)
+        let requests = await transport.recordedRequests()
+        let thread = try #require(requests.first { $0.method == "thread/start" })
+        let turn = try #require(requests.first { $0.method == "turn/start" })
+        #expect(try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: thread.params).daybreakEnabled == nil)
+        #expect(try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params).cyberAccessProgram == nil)
+        try await emitInterruptedTurn(transport, threadID: "thread", turnID: "turn", message: "Finished test")
+        _ = try await store.awaitReview(sessionID: "client", jobID: review.jobID, timeout: .seconds(2))
+        await store.stop()
+    }
+
     @Test func liveStoreRejectsDuplicateAPIKeyBeforeDispatch() async throws {
         let homeURL = try temporaryHome()
         try writeRegistryRecords(
@@ -2119,6 +2171,7 @@ struct CodexReviewHostTests {
 
         #expect(elapsed < .seconds(1))
         #expect(store.auth.isAuthenticating == false)
+        #expect(!store.isRefreshingModelCatalog)
         await requestGate.open()
         await login.value
     }
@@ -7180,9 +7233,11 @@ private func enqueueRuntimeStartResponses(
     try await transport.enqueue(AppServerAPI.Model.List.Response(data: models), for: "model/list")
 }
 
-private func enqueueSignedInModelCatalog(_ transport: FakeJSONRPCTransport, program: String = "daybreakBlue") async {
+private func enqueueSignedInModelCatalog(
+    _ transport: FakeJSONRPCTransport, program: String = "daybreakBlue", apiKeyProgramsEnabled: Bool = true
+) async {
     await transport.enqueueRawResponse(Data("""
-    {"config":{"review_model":"gpt-5","daybreak":true,"features":{"api_key_cyber_access_programs":true}}}
+    {"config":{"review_model":"gpt-5","daybreak":true,"features":{"api_key_cyber_access_programs":\(apiKeyProgramsEnabled)}}}
     """.utf8), for: "config/read")
     await transport.enqueueRawResponse(Data("""
     {"data": [{

@@ -1978,6 +1978,12 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         }
     }
 
+    private func beginPrimaryLoginCatalogRefresh(_ operation: LiveAuthenticationOperation) {
+        // Login and model notifications can precede the authoritative account/read.
+        guard operation.primaryNotificationRouteGeneration != nil, operation.modelCatalogRefresh == nil else { return }
+        operation.modelCatalogRefresh = attachedStore?.beginModelCatalogRefresh()
+    }
+
     private func runAPIKeyAuthenticationSetup(
         operation: LiveAuthenticationOperation,
         scope: LiveAuthenticationOperation.ResourceScope,
@@ -2002,6 +2008,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             return
         }
 
+        beginPrimaryLoginCatalogRefresh(operation)
         logger.info("Starting API key login")
         var requestFailed = false
         do {
@@ -2153,6 +2160,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             let expectedRuntimeHandle = activeRuntimeHandle.flatMap { runtime in
                 scope.matchesOriginatingBackend(runtime.backend) ? runtime : nil
             }
+            beginPrimaryLoginCatalogRefresh(operation)
             let snapshot = try await loginBackend.completeLogin(.init(
                 challengeID: challenge.id,
                 callbackURL: callbackURL.absoluteString
@@ -3268,6 +3276,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 guard operation.beginAuthenticationCommitPreparation(from: scope) else {
                     return
                 }
+                beginPrimaryLoginCatalogRefresh(operation)
             } else {
                 guard operation.beginTerminalFailure() else {
                     return
@@ -3968,6 +3977,9 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             primaryAuthenticationLifecycleGeneration += 1
         }
         activeAuthenticationOperation = nil
+        if let refresh = operation.modelCatalogRefresh {
+            attachedStore?.finishModelCatalogRefresh(refresh)
+        }
     }
 
     private func retirePrimaryAuthenticationRoute(

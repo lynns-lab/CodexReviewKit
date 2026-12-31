@@ -80,10 +80,6 @@ package final class CodexReviewSettingsService {
             if case .refresh = self { true } else { false }
         }
 
-        var changesModel: Bool {
-            if case .model = self { true } else { false }
-        }
-
         var needsModelCatalog: Bool {
             switch self {
             case .model, .reasoningEffort(.some), .serviceTier(.some): true
@@ -647,7 +643,7 @@ package final class CodexReviewSettingsService {
         }
 
         var retainedSelectionIntents: [QueuedIntent] = []
-        var revalidate = false
+        let initialModel = lastPersistedSelection.model ?? settingsStore?.fallbackModel
         while cutoverPhase.permitsDispatch(for: epoch) {
             let refreshIntents = takeQueuedRefreshIntents(for: epoch)
             if refreshIntents.isEmpty == false {
@@ -673,9 +669,10 @@ package final class CodexReviewSettingsService {
                 return nil
             }
             retainedSelectionIntents.append(contentsOf: selectionIntents)
-            // Keep validating queued options against the new model without replaying saved edits.
+            // A rejected write leaves the original model and its saved overrides in effect.
             let edits = retainingFailedIntents ? retainedSelectionIntents : selectionIntents
-            revalidate = revalidate || selectionIntents.contains { $0.requiresCatalogRevalidation || $0.intent.changesModel }
+            let currentModel = lastPersistedSelection.model ?? settingsStore?.fallbackModel
+            let revalidate = initialModel != currentModel || edits.contains(where: \.requiresCatalogRevalidation)
             if let error = await persistSelectionIntents(edits, revalidate: revalidate) {
                 if retainingFailedIntents {
                     queuedIntents.insert(contentsOf: retainedSelectionIntents, at: 0)

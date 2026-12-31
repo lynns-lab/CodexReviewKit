@@ -6,6 +6,29 @@ import CodexReviewTesting
 @Suite("settings runtime cutover", .serialized)
 @MainActor
 struct CodexReviewSettingsRuntimeCutoverTests {
+    @Test func rejectedModelWritePreservesOverridesDuringQueuedDaybreakEdit() async throws {
+        let initial = settingsSnapshot(
+            model: "original", reasoningEffort: .high, serviceTier: .fast,
+            models: [model("original", reasoning: [], tiers: []), model("next", reasoning: [], tiers: [])]
+        )
+        let backend = FakeCodexReviewBackend(settings: initial)
+        let store = makeStore(initial: initial, backend: backend)
+        let gate = AsyncGate()
+        await backend.holdNextSettingsUpdate(with: gate)
+        await backend.failNextSettingsUpdate(message: "Model write rejected.")
+        let change = Task { await store.updateSettingsModel("next") }
+        await backend.waitForSettingsUpdate()
+        await store.updateSettingsDaybreak(true)
+        await gate.open()
+        await change.value
+
+        var expected = initial
+        expected.daybreak = true
+        #expect(await backend.settingsSnapshot() == expected)
+        #expect(store.settings.selectedReasoningEffort == .high)
+        #expect(store.settings.selectedServiceTier == .fast)
+    }
+
     @Test func editsQueuedDuringAModelWriteUseTheNewModelsOptions() async throws {
         let initial = settingsSnapshot(model: "original", models: [
             model("original", reasoning: [.high], tiers: [.fast]),

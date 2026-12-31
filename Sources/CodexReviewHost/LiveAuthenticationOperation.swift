@@ -148,6 +148,7 @@ final class LiveAuthenticationOperation {
     var usesAPIKey: Bool { if case .apiKey = method { true } else { false } }
     private(set) var resourceScope: ResourceScope?
     private(set) var setupTask: Task<Void, Never>?
+    var modelCatalogRefresh: UUID?
     private var primaryNotificationRoute: PrimaryNotificationRoute?
     var primaryNotificationRouteGeneration: UInt64? { primaryNotificationRoute?.generation }
     var primaryNotificationCompletedReceiptAtAdmission: JSONRPC.NotificationReceipt? {
