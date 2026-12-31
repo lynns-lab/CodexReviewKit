@@ -1868,6 +1868,23 @@ struct AppServerClientTests {
         #expect(settings.models.first?.isDefault == true)
     }
 
+    @Test(arguments: ["external", "openai"])
+    func commandAuthenticationChecksOnlyTheSelectedProvider(provider: String) async throws {
+        let transport = FakeJSONRPCTransport()
+        try await enqueueInitialize(transport)
+        var model = makeModelCatalogItem(model: "model")
+        model.supportedCyberAccessPrograms = [.standard, .daybreakBlue]
+        await transport.enqueueRawResponse(Data("""
+        {"config":{"model_provider":"\(provider)","model_providers":{"external":{"auth":{"command":"test-helper"}}},
+                   "features":{"api_key_cyber_access_programs":false}}}
+        """.utf8), for: "config/read")
+        try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+        await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport))
+        let snapshot = try await backend.readSettings(for: nil)
+        #expect(snapshot.models.first?.daybreakProgram == (provider == "external" ? nil : .daybreakBlue))
+    }
+
     @Test func apiKeyCatalogNeedsForwardingSupportToRequestPrograms() async throws {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)
@@ -2843,6 +2860,55 @@ struct AppServerClientTests {
         let turn = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turnStart.params)
         #expect(turn.cyberAccessProgram == .standard)
         #expect(run.model == "gpt-5.5")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor func apiKeyProgramsRespectThreadFeatureState(enabled: Bool, resume: Bool) async throws {
+        let transport = FakeJSONRPCTransport()
+        try await enqueueInitialize(transport)
+        var model = makeModelCatalogItem(model: "model")
+        model.supportedCyberAccessPrograms = [.standard, .daybreakBlue]
+        await transport.enqueueRawResponse(Data("""
+        {"config":{"model":"model","model_provider":"\(resume ? "external" : "openai")",
+                   "model_providers":{"external":{"auth":{"command":"test-helper"}}},
+                   "features":{"api_key_cyber_access_programs":true}}}
+        """.utf8), for: "config/read")
+        try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+        await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        let settings = SettingsStore(snapshot: .init())
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewModel: { _ in
+            settings.effectiveModelItem
+        })
+        settings.loadForTesting(snapshot: try await backend.readSettings(for: resume ? nil : .apiKey))
+        await transport.enqueueRawResponse(Data("""
+        {"data":[{"name":"api_key_cyber_access_programs","enabled":\(enabled)}],"nextCursor":null}
+        """.utf8), for: "experimentalFeature/list")
+        try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn"), for: "turn/start")
+        let request = CodexReviewBackendModel.Review.Start(
+            jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
+            model: model.model, daybreak: !resume
+        )
+        if resume {
+            try await transport.enqueue(EmptyResponse(), for: "thread/resume")
+            let run = CodexReviewBackendModel.Review.Run(
+                threadID: "thread", turnID: "prior", reviewThreadID: "thread", model: model.model
+            )
+            let handoff = try await makeResolvedRecoveryHandoffForTesting(backend, run: run)
+            _ = try await backend.resumeReviewRecovery(
+                handoff, request: request, admission: ReviewStartAdmission()
+            )
+        } else {
+            try await transport.enqueue(AppServerAPI.Thread.Start.Response(threadID: "thread"), for: "thread/start")
+            _ = try await backend.startReview(request, admission: ReviewStartAdmission())
+        }
+        let requests = await transport.recordedRequests()
+        let turn = try #require(requests.first { $0.method == "turn/start" })
+        let params = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params)
+        #expect(params.cyberAccessProgram == (enabled ? (resume ? .standard : .daybreakBlue) : nil))
+        let check = try #require(requests.first { $0.method == "experimentalFeature/list" })
+        let query = try #require(JSONSerialization.jsonObject(with: check.params) as? [String: Any])
+        #expect(query["threadId"] as? String == "thread")
+        #expect(query["names"] as? [String] == ["api_key_cyber_access_programs"])
     }
 
     @Test func turnUsesTheDaybreakProgramForTheResolvedModel() async throws {

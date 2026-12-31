@@ -23,6 +23,7 @@ package enum AppServerAPI {
     package enum Model {
         package enum List {}
     }
+    package enum ExperimentalFeature {}
     package enum Auth {
         package enum Read {}
     }
@@ -694,6 +695,20 @@ struct Snapshot: Codable, Equatable, Sendable {
     package var daybreak: Bool?
 
     package var features: Features?
+    private var modelProvider: String?
+    private var modelProviders: [String: Provider]?
+
+    // Command-backed authentication reports no account. Only the presence of
+    // the active provider's auth configuration matters here.
+    private struct Provider: Codable, Equatable, Sendable {
+        struct CommandAuthentication: Codable, Equatable, Sendable {}
+        let auth: CommandAuthentication?
+    }
+
+    var usesCommandAuthentication: Bool {
+        guard let modelProvider else { return false }
+        return modelProviders?[modelProvider]?.auth != nil
+    }
 
     package struct Features: Codable, Equatable, Sendable {
         package var fastMode: Bool?
@@ -719,6 +734,8 @@ struct Snapshot: Codable, Equatable, Sendable {
         case features
         case model
         case reviewModel = "review_model"
+        case modelProvider = "model_provider"
+        case modelProviders = "model_providers"
         case modelReasoningEffort = "model_reasoning_effort"
         case serviceTier = "service_tier"
         case daybreak
@@ -742,6 +759,34 @@ struct Snapshot: Codable, Equatable, Sendable {
 }
 }
 
+
+extension AppServerAPI.ExperimentalFeature {
+    struct ListRequest: AppServerAPI.Request {
+        static let method = "experimentalFeature/list"
+        static let forwardingFeature = "api_key_cyber_access_programs"
+        let params: Params
+
+        struct Params: Encodable {
+            let threadID: String
+            let cursor: String?
+            let names = [ListRequest.forwardingFeature]
+
+            enum CodingKeys: String, CodingKey {
+                case threadID = "threadId"
+                case cursor, names
+            }
+        }
+
+        struct Response: Decodable {
+            struct Feature: Decodable {
+                let name: String
+                let enabled: Bool
+            }
+            let data: [Feature]
+            let nextCursor: String?
+        }
+    }
+}
 
 extension AppServerAPI.Config {
     struct RequirementsRequest: AppServerAPI.Request {

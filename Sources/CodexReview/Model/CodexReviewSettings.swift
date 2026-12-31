@@ -167,6 +167,7 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
     package var serviceTiers: [CodexReviewSettings.ServiceTierOption]
     package var defaultServiceTier: CodexReviewSettings.ServiceTier?
     package var supportedCyberAccessPrograms: [CyberAccessProgram]
+    package var requiresAPIKeyProgramForwarding = false
 
     package let isDefault: Bool
 

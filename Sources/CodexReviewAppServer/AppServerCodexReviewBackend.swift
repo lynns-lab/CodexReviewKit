@@ -382,17 +382,20 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             daybreak: config.daybreak
         )
         await onConfiguration?(settings)
-        settings.models = try await readAvailableModels(for: accountKind, features: config.features)
+        settings.models = try await readAvailableModels(
+            requiresAPIKeyForwarding: accountKind == .apiKey || config.usesCommandAuthentication,
+            features: config.features
+        )
         settings.catalogDefaultModel = settings.models.first(where: \.isDefault)?.model
         return settings
     }
 
     private func readAvailableModels(
-        for accountKind: CodexReviewBackendModel.Account.Kind?,
+        requiresAPIKeyForwarding: Bool,
         features: AppServerAPI.Config.Snapshot.Features?
     ) async throws -> [CodexReviewSettings.ModelCatalogItem] {
         var models = try await readModelCatalog()
-        let needsProgramRequirements = accountKind == .apiKey && models.contains { !$0.supportedCyberAccessPrograms.isEmpty }
+        let needsProgramRequirements = requiresAPIKeyForwarding && models.contains { !$0.supportedCyberAccessPrograms.isEmpty }
         if needsProgramRequirements || models.contains(where: { !$0.serviceTiers.isEmpty }) {
             let limits: AppServerAPI.Config.RequirementsRequest.Response?
             do {
@@ -402,7 +405,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             }
             let independent = limits?.supportsIndependentSpeedModes == true
             let requiredFeatures = limits?.requirements?.featureRequirements
-            let allowsPrograms = accountKind != .apiKey || (
+            let allowsPrograms = !requiresAPIKeyForwarding || (
                 features?.apiKeyCyberAccessPrograms == true
                     && requiredFeatures?.apiKeyCyberAccessPrograms != false
             )
@@ -413,6 +416,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             for index in models.indices {
                 if !allowsPrograms {
                     models[index].supportedCyberAccessPrograms.removeAll()
+                } else if requiresAPIKeyForwarding {
+                    models[index].requiresAPIKeyProgramForwarding = true
                 }
                 for option in models[index].serviceTiers.indices {
                     let id = models[index].serviceTiers[option].id
@@ -631,9 +636,40 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         return await session.attempt()
     }
 
-    private func cyberAccessProgram(model: String?, daybreak: Bool?) async throws -> CodexReviewSettings.CyberAccessProgram? {
-        guard let model, let daybreak else { return nil }
-        return try await reviewModel(model)?.cyberAccessProgram(daybreak: daybreak)
+    private func cyberAccessProgram(
+        model: String?, daybreak: Bool?, threadID: String? = nil
+    ) async throws -> CodexReviewSettings.CyberAccessProgram? {
+        guard let model, let daybreak, let item = try await reviewModel(model),
+              let program = item.cyberAccessProgram(daybreak: daybreak) else { return nil }
+        // Thread metadata stores the preference. Sending a program on a turn
+        // also depends on the project's effective API-key forwarding policy.
+        guard let threadID, item.requiresAPIKeyProgramForwarding else { return program }
+        let enabled = try await allowsAPIKeyPrograms(threadID: threadID)
+        guard let latest = try await reviewModel(model), enabled || !latest.requiresAPIKeyProgramForwarding else {
+            return nil
+        }
+        return latest.cyberAccessProgram(daybreak: daybreak)
+    }
+
+    private func allowsAPIKeyPrograms(threadID: String) async throws -> Bool {
+        typealias List = AppServerAPI.ExperimentalFeature.ListRequest
+        var cursor: String?
+        do {
+            repeat {
+                let response = try await client.send(List(params: .init(threadID: threadID, cursor: cursor)))
+                if let feature = response.data.first(where: { $0.name == List.forwardingFeature }) {
+                    return feature.enabled
+                }
+                cursor = response.nextCursor?.nilIfEmpty
+            } while cursor != nil
+            return false
+        } catch JSONRPC.Error.responseError(-32601, _) {
+            return false
+        } catch let error as JSONRPC.Error {
+            // A failed feature lookup is not a rejection of turn/start.
+            if case .responseError = error { throw CodexReviewAPI.Error.io(error.localizedDescription) }
+            throw error
+        }
     }
 
     private func startReviewTurn(
@@ -652,7 +688,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             prepareForDispatch: { [self] params in
                 var params = params
                 params.cyberAccessProgram = try await cyberAccessProgram(
-                    model: provisionalRun.model, daybreak: request.daybreak
+                    model: provisionalRun.model, daybreak: request.daybreak, threadID: threadID
                 )
                 try await admission.admitReviewStartDispatch(for: provisionalRun)
                 return params
