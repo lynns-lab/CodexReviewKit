@@ -387,6 +387,12 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
 
 package extension CodexReviewSettings {
 struct Snapshot: Equatable, Sendable {
+    package enum ProviderAuthentication: Sendable {
+        case unspecified
+        case openAI
+        case providerCredentials
+    }
+
     package enum CatalogState: Equatable, Sendable {
         case current
         case invalidated
@@ -405,6 +411,7 @@ struct Snapshot: Equatable, Sendable {
 
     package var model: String?
     package var modelProvider = "openai"
+    package var providerAuthentication: ProviderAuthentication = .unspecified
     package var catalogAccount: CatalogAccount = .unresolved
     private let globalModel: String?
     package var catalogDefaultModel: String?

@@ -143,7 +143,7 @@ extension CodexReviewStore {
             targetSummary: started.target.displaySummary,
             target: started.target,
             core: .init(
-                run: .init(model: started.model),
+                run: .init(model: reviewSettings.model),
                 lifecycle: .init(status: .queued),
                 output: .init(summary: "Review queued.")
             ),
@@ -159,9 +159,7 @@ extension CodexReviewStore {
         let queued = QueuedReviewStart(
             ordinal: receipt.ordinal,
             request: validatedRequest,
-            model: started.model,
-            daybreak: reviewSettings.daybreak,
-            daybreakReadback: reviewSettings.readback,
+            selection: reviewSettings,
             admission: admission
         )
         queuedReviewStarts[jobID] = queued

@@ -247,30 +247,42 @@ package final class CodexReviewSettingsService {
     private var runtimeCommitOperation: RuntimeCommitOperation?
 
     @MainActor
-    package final class DaybreakReadback {
-        private(set) var enabled: Bool?
+    package final class ReviewSelection {
+        private(set) var model: String?
+        private(set) var daybreak: Bool?
         private(set) var isPending = true
 
-        fileprivate func resolve(_ enabled: Bool?) {
-            self.enabled = enabled
+        fileprivate init(knownModel: String?) {
+            model = knownModel
+        }
+
+        fileprivate init(snapshot: CodexReviewSettings.Snapshot) {
+            resolve(snapshot)
+        }
+
+        fileprivate func resolve(_ snapshot: CodexReviewSettings.Snapshot) {
+            model = snapshot.model ?? snapshot.fallbackModel
+            daybreak = snapshot.daybreak
             isPending = false
         }
     }
 
-    private var pendingDaybreakReadback: DaybreakReadback?
+    // Jobs accepted after an ambiguous write share its result, even when
+    // another edit is queued before they start running.
+    private var pendingReviewSelection: ReviewSelection?
 
-    package func beginDaybreakReadback() {
-        pendingDaybreakReadback = DaybreakReadback()
-    }
-
-    package func finishDaybreakReadback() {
-        pendingDaybreakReadback?.resolve(backend.currentSettingsSnapshot.daybreak)
-        pendingDaybreakReadback = nil
-    }
-
-    var confirmedReviewSettings: (model: String?, daybreak: Bool?, readback: DaybreakReadback?) {
+    package func beginReviewSettingsReadback(resolvingModel: Bool) {
         let snapshot = backend.currentSettingsSnapshot
-        return (snapshot.model ?? snapshot.fallbackModel, snapshot.daybreak, pendingDaybreakReadback)
+        pendingReviewSelection = ReviewSelection(knownModel: resolvingModel ? nil : snapshot.model ?? snapshot.fallbackModel)
+    }
+
+    package func finishReviewSettingsReadback() {
+        pendingReviewSelection?.resolve(backend.currentSettingsSnapshot)
+        pendingReviewSelection = nil
+    }
+
+    var confirmedReviewSettings: ReviewSelection {
+        pendingReviewSelection ?? ReviewSelection(snapshot: backend.currentSettingsSnapshot)
     }
 
     package var runtimeCutoverStatus: RuntimeCutoverStatus {

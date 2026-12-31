@@ -712,6 +712,7 @@ struct Snapshot: Codable, Equatable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case auth, capabilities
+            case requiresOpenAIAuth = "requires_openai_auth"
             case envKey = "env_key"
             case bearerToken = "experimental_bearer_token"
         }
@@ -723,6 +724,7 @@ struct Snapshot: Codable, Equatable, Sendable {
             }
         }
         let auth: Presence?
+        let requiresOpenAIAuth: Bool?
         let envKey: Presence?
         let bearerToken: Presence?
         let capabilities: Capabilities?
@@ -734,9 +736,12 @@ struct Snapshot: Codable, Equatable, Sendable {
         modelProviders?[provider]?.capabilities?.cyberAccessPrograms ?? (provider == "openai")
     }
 
-    func usesProviderCredentials(for provider: String) -> Bool {
-        guard let configured = modelProviders?[provider] else { return false }
-        return configured.auth != nil || configured.envKey != nil || configured.bearerToken != nil
+    func authentication(for provider: String) -> CodexReviewSettings.Snapshot.ProviderAuthentication {
+        guard let configured = modelProviders?[provider] else { return .unspecified }
+        if configured.auth != nil || configured.envKey != nil || configured.bearerToken != nil {
+            return .providerCredentials
+        }
+        return configured.requiresOpenAIAuth == true ? .openAI : .unspecified
     }
 
     package struct Features: Codable, Equatable, Sendable {

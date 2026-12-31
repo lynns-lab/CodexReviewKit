@@ -383,6 +383,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             daybreak: config.daybreak
         )
         settings.modelProvider = config.activeModelProvider
+        settings.providerAuthentication = config.authentication(for: settings.modelProvider)
         let accountKind = try await resolveAccount(settings)
         settings.catalogAccount = .confirmed(accountKind)
         settings.models = try await readAvailableModels(config: config, accountKind: accountKind)
@@ -396,7 +397,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         modelProvider: String? = nil
     ) async throws -> [CodexReviewSettings.ModelCatalogItem] {
         let provider = modelProvider ?? config.activeModelProvider
-        let requiresAPIKeyForwarding = accountKind == .apiKey || config.usesProviderCredentials(for: provider)
+        let requiresAPIKeyForwarding = accountKind == .apiKey || config.authentication(for: provider) == .providerCredentials
         var models = try await readModelCatalog(modelProvider: provider)
         let needsProgramRequirements = requiresAPIKeyForwarding && models.contains { !$0.supportedCyberAccessPrograms.isEmpty }
         var limits: AppServerAPI.Config.RequirementsRequest.Response?

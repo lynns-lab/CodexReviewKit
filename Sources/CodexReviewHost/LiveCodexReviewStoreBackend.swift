@@ -1354,7 +1354,8 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 let snapshot = try await appServerBackend.readSettings { [self] configuration in
                     guard catalogRead == .reading else { throw CancellationError() }
                     var pending = configuration
-                    if pending.modelProvider == currentSettingsSnapshot.modelProvider {
+                    if pending.modelProvider == currentSettingsSnapshot.modelProvider,
+                       pending.providerAuthentication == currentSettingsSnapshot.providerAuthentication {
                         pending.catalogDefaultModel = currentSettingsSnapshot.catalogDefaultModel
                         pending.catalogAccount = currentSettingsSnapshot.catalogAccount
                     }
@@ -1403,13 +1404,12 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         }
         // A deletion can expose a lower-priority value even when Codex reports "ok".
         if changesModel || status == .requiresRefresh || edits.contains(where: \.removesOverride) || retryReadback {
-            let readsDaybreak = edits.contains { edit in
-                if case .daybreak = edit { return edit.removesOverride || status == .requiresRefresh }
-                return false
-            }
-            let service = readsDaybreak ? attachedStore?.settingsService : nil
-            service?.beginDaybreakReadback()
-            defer { service?.finishDaybreakReadback() }
+            let uncertain = edits.filter { $0.removesOverride || status == .requiresRefresh }
+            let readsModel = uncertain.contains { if case .model = $0 { true } else { false } }
+            let readsDaybreak = uncertain.contains { if case .daybreak = $0 { true } else { false } }
+            let service = readsModel || readsDaybreak ? attachedStore?.settingsService : nil
+            service?.beginReviewSettingsReadback(resolvingModel: readsModel)
+            defer { service?.finishReviewSettingsReadback() }
             _ = try await refreshSettings()
         }
     }

@@ -594,7 +594,60 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test func providerChangeRefreshesProgramAuthenticationWithoutAccountNotification() async throws {
+    @Test(arguments: [true, false])
+    func modelReadbackResolvesQueuedReviewModel(clearOverride: Bool) async throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let transport = FakeJSONRPCTransport()
+        let model = CodexReviewSettings.ModelCatalogItem(
+            id: "gpt-5", model: "gpt-5", displayName: "GPT-5", hidden: false,
+            supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: [],
+            supportedCyberAccessPrograms: [.standard, .daybreakBlue]
+        )
+        try await enqueueRuntimeStartResponses(
+            transport, accountEmail: "review@example.com",
+            config: .init(model: "global", reviewModel: "old", serviceTier: "fast", daybreak: true), models: [model]
+        )
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": home.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            transport: transport
+        )
+        await store.start()
+        let gate = AsyncGate()
+        await transport.holdNext(method: "config/read", gate: gate)
+        let status = clearOverride ? "ok" : "okOverridden"
+        await transport.enqueueRawResponse(Data(#"{"status":"\#(status)"}"#.utf8), for: "config/batchWrite")
+        await enqueueSignedInModelCatalog(transport)
+        let update = Task {
+            if clearOverride { await store.clearSettingsModelOverride() }
+            else { await store.updateSettingsModel(model.model) }
+        }
+        await transport.waitForActiveRequests(method: "config/read")
+        try await enqueueLiveRouteReviewStartResponses(transport, threadID: "thread", turnID: "turn")
+        try await enqueueReviewCleanupResponses(transport)
+        let review = try await store.startReview(
+            sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
+        )
+        #expect(review.core.lifecycle.status == .queued)
+        #expect(review.core.run.model == nil)
+        await gate.open()
+        await update.value
+        try #require(await StoreSnapshotProbe(store: store).waitUntil {
+            $0.job(review.jobID)?.activeRun?.turnID == "turn"
+        } != nil)
+        let start = try #require(await transport.recordedRequests().first { $0.method == "thread/start" })
+        let params = try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: start.params)
+        #expect(params.model == model.model)
+        #expect(params.daybreakEnabled == true)
+        try await emitInterruptedTurn(transport, threadID: "thread", turnID: "turn", message: "Finished test")
+        let finished = try await store.awaitReview(sessionID: "client", jobID: review.jobID, timeout: .seconds(2))
+        #expect(finished.core.run.model == model.model)
+        await store.stop()
+    }
+
+    @Test(arguments: [true, false])
+    func providerChangeRefreshesProgramAuthenticationWithoutAccountNotification(sameProvider: Bool) async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
@@ -609,18 +662,19 @@ struct CodexReviewHostTests {
         )
         await store.start()
 
+        let provider = sameProvider ? "custom" : "openai"
         try await transport.enqueue(AppServerAPI.Account.Read.Response(account: .apiKey), for: "account/read")
-        await enqueueSignedInModelCatalog(transport, apiKeyProgramsEnabled: false)
+        await enqueueSignedInModelCatalog(transport, apiKeyProgramsEnabled: false, provider: provider)
         await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
         let change = try await transport.emitServerNotification(
-            method: "model/list/changed", params: ["modelProvider": "openai"]
+            method: "model/list/changed", params: ["modelProvider": provider]
         )
         await store.waitForLiveAuthNotificationCompletionForTesting(change)
         try #require(await waitUntil(timeout: .seconds(2)) { !store.isRefreshingModelCatalog })
         #expect(store.settings.effectiveModelItem?.model == "gpt-5")
         #expect(store.settings.effectiveCyberAccessProgram == nil)
 
-        await enqueueSignedInModelCatalog(transport, apiKeyProgramsEnabled: false)
+        await enqueueSignedInModelCatalog(transport, apiKeyProgramsEnabled: false, provider: provider)
         await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
         await store.refreshSettings()
         #expect(store.settings.lastErrorMessage == nil)
@@ -7525,10 +7579,13 @@ private func enqueueRuntimeStartResponses(
 }
 
 private func enqueueSignedInModelCatalog(
-    _ transport: FakeJSONRPCTransport, program: String = "daybreakBlue", apiKeyProgramsEnabled: Bool = true
+    _ transport: FakeJSONRPCTransport, program: String = "daybreakBlue", apiKeyProgramsEnabled: Bool = true,
+    provider: String = "openai"
 ) async {
     await transport.enqueueRawResponse(Data("""
-    {"config":{"review_model":"gpt-5","daybreak":true,"features":{"api_key_cyber_access_programs":\(apiKeyProgramsEnabled)}}}
+    {"config":{"review_model":"gpt-5","daybreak":true,"features":{"api_key_cyber_access_programs":\(apiKeyProgramsEnabled)},
+               "model_provider":"\(provider)","model_providers":{
+                    "custom":{"requires_openai_auth":true,"capabilities":{"cyber_access_programs":true}}}}}
     """.utf8), for: "config/read")
     await transport.enqueueRawResponse(Data("""
     {"data": [{

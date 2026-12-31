@@ -4,14 +4,11 @@ import Foundation
 package final class QueuedReviewStart {
     package let ordinal: UInt64
     package let request: CodexReviewAPI.Start.Request
-    package let model: String?
-    private let confirmedDaybreak: Bool?
-    private let daybreakReadback: CodexReviewSettingsService.DaybreakReadback?
+    private let selection: CodexReviewSettingsService.ReviewSelection
     var originalAccountKind: CodexReviewBackendModel.Account.Kind?
-    var daybreak: Bool? {
-        if let daybreakReadback { daybreakReadback.enabled } else { confirmedDaybreak }
-    }
-    var needsModelCatalog: Bool { daybreakReadback?.isPending == true || daybreak != nil }
+    package var model: String? { selection.model }
+    var daybreak: Bool? { selection.daybreak }
+    var needsModelCatalog: Bool { selection.isPending || daybreak != nil }
     package let admission: ReviewStartAdmission
     private enum Dispatch {
         case pending
@@ -23,16 +20,12 @@ package final class QueuedReviewStart {
     package init(
         ordinal: UInt64,
         request: CodexReviewAPI.Start.Request,
-        model: String?,
-        daybreak: Bool?,
-        daybreakReadback: CodexReviewSettingsService.DaybreakReadback?,
+        selection: CodexReviewSettingsService.ReviewSelection,
         admission: ReviewStartAdmission
     ) {
         self.ordinal = ordinal
         self.request = request
-        self.model = model
-        confirmedDaybreak = daybreak
-        self.daybreakReadback = daybreakReadback
+        self.selection = selection
         self.admission = admission
     }
 
@@ -115,6 +108,7 @@ extension CodexReviewStore {
             do {
                 if let preparationFailure { throw preparationFailure }
                 let startedAt = clock.now()
+                job.core.run.model = next.start.model
                 job.core.lifecycle.start(at: startedAt)
                 job.core.output.summary = "Review started."
                 do {
