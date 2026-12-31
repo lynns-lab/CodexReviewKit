@@ -128,12 +128,17 @@ struct ReviewUISettingsTests {
         #expect(!unavailable.isEnabled)
         backend.currentSettingsSnapshot.models[red].programPolicy = .apiKey(enabled: false)
         await store.refreshSettings()
+        #expect(NSHostingMenu(rootView: status.daybreakPicker).items.contains { $0.title == "Automatic" })
+        backend.currentSettingsSnapshot.models[red].supportedCyberAccessPrograms = [.standard, .daybreakRed]
+        backend.currentSettingsSnapshot.daybreak = true
+        await store.refreshSettings()
         let restrictedMenu = NSHostingMenu(rootView: status.daybreakPicker)
         #expect(!restrictedMenu.items.contains { $0.title == "Daybreak Red" })
         let automatic = try #require(restrictedMenu.items.first { $0.title == "Automatic" })
         let reset = try #require(automatic.action)
         try #require(NSApplication.shared.sendAction(reset, to: automatic.target, from: automatic))
         try await waitForCondition { backend.daybreakUpdateCalls.count == 3 }
+        #expect(settings.selectedDaybreak == nil)
         #expect(settings.effectiveCyberAccessProgram == nil)
         #expect(backend.daybreakUpdateCalls == [true, false, nil])
     }

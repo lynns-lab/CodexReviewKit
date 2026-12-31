@@ -174,16 +174,18 @@ struct StatusView: View {
     @ViewBuilder
     var daybreakPicker: some View {
         if let model = settings.effectiveModelItem,
-           model.daybreakProgram != nil || (model.requiresDaybreak && settings.selectedDaybreak == false) {
+           model.daybreakProgram != nil || (settings.selectedDaybreak != nil && !model.supportedCyberAccessPrograms.isEmpty) {
             Picker("Daybreak", selection: daybreakSelection) {
                 Text("Automatic").tag(Bool?.none)
-                if model.supportedCyberAccessPrograms.contains(.standard) {
+                if model.daybreakProgram != nil && model.supportedCyberAccessPrograms.contains(.standard) {
                     Text("Standard").tag(false)
                 } else if settings.selectedDaybreak == false {
-                    Text("Standard (Unavailable)").tag(false).selectionDisabled()
+                    Text(model.requiresDaybreak ? "Standard (Unavailable)" : "Standard").tag(false).selectionDisabled()
                 }
                 if let program = model.daybreakProgram {
                     Text(program == .daybreakBlue ? "Daybreak Blue" : "Daybreak Red").tag(true)
+                } else if settings.selectedDaybreak == true {
+                    Text("Daybreak (When Available)").tag(true).selectionDisabled()
                 }
             }
             .pickerStyle(.inline)

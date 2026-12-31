@@ -1817,6 +1817,10 @@ public final class CodexReviewStore {
         if !isRefreshingModelCatalog { scheduleQueuedReviewStarts() }
     }
 
+    package func finishReviewSettingsReadback() {
+        if settingsService.finishReviewSettingsReadback() { scheduleQueuedReviewStarts() }
+    }
+
     package func updateSettingsModel(_ model: String) async {
         await performRegisteredSettingsSubmission(
             kind: .settingsMutation("update-model")

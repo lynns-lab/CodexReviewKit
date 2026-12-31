@@ -1367,7 +1367,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                     pending.catalogState = .invalidated
                     currentSettingsSnapshot = pending
                     // Configuration is authoritative even while model/list is outstanding.
-                    attachedStore?.settingsService.finishReviewSettingsReadback()
+                    attachedStore?.finishReviewSettingsReadback()
                     if case .confirmed(let kind) = pending.catalogAccount { return kind }
                     let kind = try await appServerBackend.readAuth()?.kind
                     guard catalogRead == .reading else { throw CancellationError() }
@@ -1414,9 +1414,9 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             let uncertain = edits.filter { $0.removesOverride || status == .requiresRefresh }
             let readsModel = uncertain.contains { if case .model = $0 { true } else { false } }
             let readsDaybreak = uncertain.contains { if case .daybreak = $0 { true } else { false } }
-            let service = readsModel || readsDaybreak ? attachedStore?.settingsService : nil
-            service?.beginReviewSettingsReadback(model: readsModel, daybreak: readsDaybreak)
-            defer { service?.finishReviewSettingsReadback() }
+            let store = readsModel || readsDaybreak ? attachedStore : nil
+            store?.settingsService.beginReviewSettingsReadback(model: readsModel, daybreak: readsDaybreak)
+            defer { store?.finishReviewSettingsReadback() }
             _ = try await refreshSettings()
         }
     }

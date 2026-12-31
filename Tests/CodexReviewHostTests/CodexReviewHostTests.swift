@@ -350,6 +350,45 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
+    @Test func automaticReviewStartsWhileCatalogIsStillLoadingAfterReadback() async throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let transport = FakeJSONRPCTransport()
+        try await enqueueRuntimeStartResponses(transport, config: .init(reviewModel: "gpt-5", daybreak: true))
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": home.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            transport: transport
+        )
+        await store.start()
+        let config = AsyncGate()
+        let catalog = AsyncGate()
+        await transport.holdNext(method: "config/read", gate: config)
+        await transport.holdNext(method: "model/list", gate: catalog)
+        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        try await transport.enqueue(AppServerAPI.Config.Read.Response(config: .init(reviewModel: "gpt-5")), for: "config/read")
+        try await transport.enqueue(AppServerAPI.Model.List.Response(data: []), for: "model/list")
+        let clear = Task { await store.updateSettingsDaybreak(nil) }
+        await transport.waitForActiveRequests(method: "config/read")
+        try await enqueueLiveRouteReviewStartResponses(transport, threadID: "thread", turnID: "turn")
+        try await enqueueReviewCleanupResponses(transport)
+        let review = try await store.startReview(
+            sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
+        )
+        #expect(review.core.lifecycle.status == .queued)
+        await config.open()
+        await transport.waitForActiveRequests(method: "model/list")
+        let started = await StoreSnapshotProbe(store: store).waitUntil {
+            $0.job(review.jobID)?.activeRun?.turnID == "turn"
+        }
+        await catalog.open()
+        await clear.value
+        try #require(started != nil)
+        try await emitInterruptedTurn(transport, threadID: "thread", turnID: "turn", message: "Finished test")
+        _ = try await store.awaitReview(sessionID: "client", jobID: review.jobID, timeout: .seconds(2))
+        await store.stop()
+    }
+
     @Test(arguments: ["config/read", "model/list"])
     func clearingDaybreakSurvivesReadbackFailure(failingMethod: String) async throws {
         let home = try temporaryHome()

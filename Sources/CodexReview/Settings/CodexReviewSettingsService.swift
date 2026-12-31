@@ -293,9 +293,11 @@ package final class CodexReviewSettingsService {
         )
     }
 
-    package func finishReviewSettingsReadback() {
-        pendingReviewSelection?.resolve(backend.currentSettingsSnapshot)
-        pendingReviewSelection = nil
+    func finishReviewSettingsReadback() -> Bool {
+        guard let pendingReviewSelection else { return false }
+        pendingReviewSelection.resolve(backend.currentSettingsSnapshot)
+        self.pendingReviewSelection = nil
+        return true
     }
 
     var confirmedReviewSettings: ReviewSelection {
