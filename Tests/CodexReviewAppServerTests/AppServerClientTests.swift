@@ -3036,8 +3036,8 @@ struct AppServerClientTests {
         #expect(query["modelProvider"] as? String == "original")
     }
 
-    @Test(arguments: [nil, false, true] as [Bool?])
-    func standardSelectionRespectsThreadDaybreakRequirement(forwarding: Bool?) async throws {
+    @Test(arguments: [(nil, false), (false, false), (true, false), (nil, true)] as [(Bool?, Bool)])
+    func standardSelectionRespectsThreadDaybreakRequirement(forwarding: Bool?, failedCatalog: Bool) async throws {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)
         var model = makeModelCatalogItem(model: "required")
@@ -3048,8 +3048,20 @@ struct AppServerClientTests {
             {"data":[{"name":"api_key_cyber_access_programs","enabled":\(forwarding)}],"nextCursor":null}
             """.utf8), for: "experimentalFeature/list")
         }
-        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { [model] _ in
-            (nil, .init(models: [model]))
+        var snapshot = CodexReviewSettings.Snapshot(models: [model])
+        if failedCatalog {
+            snapshot.models.removeAll()
+            snapshot.catalogState = .failed("Catalog unavailable")
+            try await transport.enqueue(AppServerAPI.Config.Read.Response(config: .init()), for: "config/read")
+            try await transport.enqueue(
+                AppServerAPI.Account.Read.Response(account: .chatGPT(email: "a@example.com", planType: "pro")),
+                for: "account/read"
+            )
+            try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+            await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        }
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { [snapshot] _ in
+            (nil, snapshot)
         })
         try await transport.enqueue(
             AppServerAPI.Thread.Start.Response(threadID: "thread", model: model.model), for: "thread/start"
@@ -3075,6 +3087,7 @@ struct AppServerClientTests {
             #expect(methods.contains("thread/delete"))
         }
         #expect(await transport.recordedRequests().contains { $0.method == "experimentalFeature/list" } == (forwarding != nil))
+        #expect(await transport.recordedRequests().contains { $0.method == "model/list" } == failedCatalog)
     }
 
     @Test func failedAccountRefreshKeepsTheThreadAccountForRecovery() async throws {

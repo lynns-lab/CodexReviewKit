@@ -688,7 +688,9 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             // Keep the last account confirmed for that provider across retries.
             let program: CodexReviewSettings.CyberAccessProgram?
             do {
-                if provider != catalog.snapshot.modelProvider {
+                // Omitting an explicit Standard choice can enable Daybreak.
+                let retryStandard = daybreak == false && catalog.snapshot.modelCatalogErrorMessage != nil
+                if provider != catalog.snapshot.modelProvider || retryStandard {
                     let config = try await client.send(AppServerAPI.Config.Read.Request()).config
                     if config.supportsCyberAccessPrograms(for: provider) {
                         // account/read describes only the current default provider.
@@ -723,7 +725,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         }
         if standardUnavailable {
             throw CodexReviewAPI.Error.invalidArguments(
-                "\(item.model) requires Daybreak. Choose Daybreak or a model that supports Standard."
+                "\(item.model) requires Daybreak. Choose Automatic, enable Daybreak, or select a model that supports Standard."
             )
         }
         return program

@@ -126,7 +126,14 @@ struct ReviewUISettingsTests {
         let unavailable = try #require(requiredMenu.items.first { $0.title == "Standard (Unavailable)" })
         #expect(unavailable.state == .on)
         #expect(!unavailable.isEnabled)
-        await store.updateSettingsDaybreak(nil)
+        backend.currentSettingsSnapshot.models[red].programPolicy = .apiKey(enabled: false)
+        await store.refreshSettings()
+        let restrictedMenu = NSHostingMenu(rootView: status.daybreakPicker)
+        #expect(!restrictedMenu.items.contains { $0.title == "Daybreak Red" })
+        let automatic = try #require(restrictedMenu.items.first { $0.title == "Automatic" })
+        let reset = try #require(automatic.action)
+        try #require(NSApplication.shared.sendAction(reset, to: automatic.target, from: automatic))
+        try await waitForCondition { backend.daybreakUpdateCalls.count == 3 }
         #expect(settings.effectiveCyberAccessProgram == nil)
         #expect(backend.daybreakUpdateCalls == [true, false, nil])
     }
