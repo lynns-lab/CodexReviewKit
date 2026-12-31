@@ -1390,7 +1390,8 @@ struct CodexReviewMCPHTTPServerTests {
             #expect(commands.contains(.startReview(.init(
                 jobID: "job-1",
                 sessionID: CodexReviewMCP.ownerID(for: key),
-                request: .init(cwd: "/tmp/project", target: .custom(instructions: "Focus on test coverage."))
+                request: .init(cwd: "/tmp/project", target: .custom(instructions: "Focus on test coverage.")),
+                usesCatalogDefault: true
             ))))
         }
     }
