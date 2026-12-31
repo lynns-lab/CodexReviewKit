@@ -4131,8 +4131,12 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         to account: CodexAccount
     ) {
         account.updateRateLimits(windows)
-        if let planType {
+        if let planType, planType != account.planType {
             account.updatePlanType(planType)
+            if attachedStore?.auth.selectedAccount === account {
+                currentSettingsSnapshot.catalogDefaultModel = nil
+                invalidateModelCatalog()
+            }
         }
         account.updateRateLimitFetchMetadata(fetchedAt: Date(), error: nil)
     }

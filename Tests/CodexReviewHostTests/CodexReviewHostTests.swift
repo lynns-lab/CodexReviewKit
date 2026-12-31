@@ -565,6 +565,14 @@ struct CodexReviewHostTests {
         if !catalogRecovers { #expect(store.settings.selectedServiceTier == .normal) }
         #expect(store.settings.selectedModel == "next")
         #expect(store.settings.effectiveCyberAccessProgram == (catalogRecovers ? .standard : nil))
+        if !catalogRecovers {
+            await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+            await transport.enqueueFailure(.responseError(code: -32603, message: "Still unavailable"), for: "config/read")
+            await store.clearSettingsModelOverride()
+            #expect(store.settings.selectedModel == nil)
+            #expect(store.settings.lastErrorMessage?.contains("Still unavailable") == true)
+            #expect(await transport.recordedRequests().count { $0.method == "config/batchWrite" } == 3)
+        }
         await store.stop()
     }
 
@@ -5677,6 +5685,26 @@ struct CodexReviewHostTests {
 
         #expect(store.auth.selectedAccount?.planType == "pro")
         #expect(store.auth.selectedAccount?.rateLimits.map(\.usedPercent) == [11])
+        #expect(await transport.recordedRequests().count { $0.method == "model/list" } == 1)
+
+        await enqueueSignedInModelCatalog(transport)
+        let update = try await transport.emitServerNotification(
+            method: "account/rateLimits/updated",
+            params: TestRateLimitsUpdatedNotification(rateLimits: .init(limitID: "codex", planType: "plus"))
+        )
+        await store.waitForLiveAuthNotificationCompletionForTesting(update)
+        try #require(await waitUntil(timeout: .seconds(2)) { !store.isRefreshingModelCatalog })
+        #expect(store.settings.effectiveCyberAccessProgram == .daybreakBlue)
+
+        await enqueueSignedInModelCatalog(transport, program: "daybreakRed")
+        try await transport.enqueue(
+            AppServerAPI.Account.RateLimits.Response(rateLimits: .init(limitID: "codex", planType: "pro")),
+            for: "account/rateLimits/read"
+        )
+        await store.refreshAccountRateLimits(accountKey: "active@example.com")
+        try #require(await waitUntil(timeout: .seconds(2)) { !store.isRefreshingModelCatalog })
+        #expect(store.settings.effectiveCyberAccessProgram == .daybreakRed)
+        await store.stop()
     }
 
     @Test func liveStoreSwitchingAccountRestartsRuntimeAndCancelsRunningReviews() async throws {

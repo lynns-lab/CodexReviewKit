@@ -82,8 +82,8 @@ package final class CodexReviewSettingsService {
 
         var needsModelCatalog: Bool {
             switch self {
-            case .model, .reasoningEffort(.some), .serviceTier(.some): true
-            case .refresh, .daybreak, .reasoningEffort(nil), .serviceTier(nil): false
+            case .model(.some), .reasoningEffort(.some), .serviceTier(.some): true
+            case .refresh, .daybreak, .model(nil), .reasoningEffort(nil), .serviceTier(nil): false
             }
         }
     }
