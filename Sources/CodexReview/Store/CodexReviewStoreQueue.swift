@@ -58,7 +58,7 @@ extension CodexReviewStore {
 
     private var nextQueuedReviewStart: (id: String, start: QueuedReviewStart)? {
         guard let next = queuedReviewStarts.min(by: { $0.value.ordinal < $1.value.ordinal }),
-              next.value.daybreak == nil || modelCatalogRefresh == nil,
+              next.value.daybreak == nil || !isRefreshingModelCatalog,
               historyStartReceipts.values.contains(where: { $0.ordinal < next.value.ordinal }) == false
         else { return nil }
         return (next.key, next.value)

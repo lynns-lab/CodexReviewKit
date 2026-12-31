@@ -733,6 +733,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     )] = []
     private var authNotificationTask: Task<Void, Never>?
     private(set) var currentSettingsSnapshot = CodexReviewSettings.Snapshot()
+    private var modelCatalogRevision = UUID()
     private let codexHomeURL: URL
     private let mcpHTTPServerConfiguration: CodexReviewMCPHTTPServer.Configuration
     private let nativeAuthenticationConfiguration: CodexReviewNativeAuthentication.Configuration?
@@ -1317,6 +1318,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     func waitUntilStopped() async {}
 
     private func invalidateModelCatalog() {
+        modelCatalogRevision = UUID()
         currentSettingsSnapshot.models.removeAll()
         attachedStore?.requestModelCatalogRefresh()
     }
@@ -1325,12 +1327,12 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         guard let activeRuntimeHandle, let appServerBackend else {
             return currentSettingsSnapshot
         }
-        let refresh = attachedStore?.modelCatalogRefresh
+        let revision = modelCatalogRevision
         let accountKind = acceptsRuntimeRequests
             ? attachedStore?.auth.selectedAccount?.kind
             : activeRuntimeHandle.snapshot.account?.kind
         let snapshot = try await appServerBackend.readSettings(for: accountKind)
-        if refresh === attachedStore?.modelCatalogRefresh {
+        if revision == modelCatalogRevision {
             currentSettingsSnapshot = snapshot
         }
         return currentSettingsSnapshot
@@ -1346,8 +1348,13 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             if let refresh { attachedStore?.finishModelCatalogRefresh(refresh) }
         }
         let status = try await appServerBackend.applySettings(edits)
-        currentSettingsSnapshot.apply(edits)
+        if status == .applied {
+            currentSettingsSnapshot.apply(edits)
+        }
         // Older servers do not notify clients when model eligibility changes.
+        if changesModel {
+            currentSettingsSnapshot.models.removeAll()
+        }
         if changesModel || status == .requiresRefresh {
             _ = try await refreshSettings()
         }
@@ -3545,6 +3552,11 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 from: snapshot,
                 persistedAccounts: auth.persistedAccounts
             )
+            let changesAccount = preparedAccount?.account.accountKey != auth.selectedAccount?.accountKey
+            let refresh = changesAccount ? attachedStore?.beginModelCatalogRefresh() : nil
+            defer {
+                if let refresh { attachedStore?.finishModelCatalogRefresh(refresh) }
+            }
             var accountForCommit = preparedAccount
             if let preparedAccount,
                preparedAccount.account.capabilities.supportsRateLimitRefresh

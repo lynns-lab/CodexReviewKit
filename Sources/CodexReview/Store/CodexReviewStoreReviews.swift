@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OSLog
 
 private let reviewCleanupLogger = Logger(
@@ -180,8 +181,10 @@ extension CodexReviewStore {
             }
         ) { @MainActor store in
             // The account or catalog may have changed while the execution start was being saved.
-            while start.daybreak != nil, let refresh = store.modelCatalogRefresh {
-                await refresh.waitUntilCompleted()
+            if start.daybreak != nil, store.isRefreshingModelCatalog {
+                for await _ in Observations({ store.isRefreshingModelCatalog }) {
+                    if !store.isRefreshingModelCatalog || Task.isCancelled { break }
+                }
             }
             guard !Task.isCancelled, store.job(id: jobID)?.isTerminal == false else {
                 await store.finishReviewWorkerCancelledBeforeStart(jobID: jobID, admission: start.admission)

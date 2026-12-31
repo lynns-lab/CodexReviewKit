@@ -165,7 +165,7 @@ public final class CodexReviewStore {
     @ObservationIgnored package var queuedReviewStarts: [String: QueuedReviewStart] = [:]
     @ObservationIgnored package var reviewStartsAreSuspended = false
     @ObservationIgnored package var queuedReviewDispatchTask: Task<Void, Never>?
-    @ObservationIgnored package private(set) var modelCatalogRefresh: CodexReviewSettingsSubmissionReceipt?
+    private var pendingModelCatalogRefreshes: Set<UUID> = []
 
     @ObservationIgnored package var runtimeStopDetachedReviewWorkerTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored package var reviewTerminalWaiters: [String: [ReviewTerminalWaiter]] = [:]
@@ -1781,6 +1781,10 @@ public final class CodexReviewStore {
         }
     }
 
+    package var isRefreshingModelCatalog: Bool {
+        !pendingModelCatalogRefreshes.isEmpty
+    }
+
     package func requestModelCatalogRefresh() {
         let refresh = beginModelCatalogRefresh()
         settings.invalidateModelCatalog()
@@ -1790,9 +1794,7 @@ public final class CodexReviewStore {
             operation: { store in
                 defer { store.finishModelCatalogRefresh(refresh) }
                 // Replacement loads its own catalog. A deferred refresh could wait for a failed restart.
-                guard store.modelCatalogRefresh === refresh, store.settingsService.runtimeCutoverStatus == .active else {
-                    return
-                }
+                guard store.settingsService.runtimeCutoverStatus == .active else { return }
                 let receipt = await store.settingsService.submitRefresh()
                 await receipt.waitUntilCompleted()
             }
@@ -1802,17 +1804,15 @@ public final class CodexReviewStore {
         }
     }
 
-    package func beginModelCatalogRefresh() -> CodexReviewSettingsSubmissionReceipt {
-        let refresh = CodexReviewSettingsSubmissionReceipt()
-        modelCatalogRefresh = refresh
-        return refresh
+    package func beginModelCatalogRefresh() -> UUID {
+        let id = UUID()
+        pendingModelCatalogRefreshes.insert(id)
+        return id
     }
 
-    package func finishModelCatalogRefresh(_ refresh: CodexReviewSettingsSubmissionReceipt) {
-        refresh.complete()
-        guard modelCatalogRefresh === refresh else { return }
-        modelCatalogRefresh = nil
-        scheduleQueuedReviewStarts()
+    package func finishModelCatalogRefresh(_ id: UUID) {
+        pendingModelCatalogRefreshes.remove(id)
+        if !isRefreshingModelCatalog { scheduleQueuedReviewStarts() }
     }
 
     package func updateSettingsModel(_ model: String) async {

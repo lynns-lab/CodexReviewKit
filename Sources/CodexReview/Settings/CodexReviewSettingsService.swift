@@ -14,7 +14,7 @@ package final class CodexReviewSettingsSubmissionReceipt {
     private var isCompleted = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    init() {}
+    fileprivate init() {}
 
     package func waitUntilCompleted() async {
         if isCompleted {
@@ -29,7 +29,7 @@ package final class CodexReviewSettingsSubmissionReceipt {
         }
     }
 
-    func complete() {
+    fileprivate func complete() {
         precondition(
             isCompleted == false,
             "CodexReviewSettingsService must complete each submission receipt exactly once."

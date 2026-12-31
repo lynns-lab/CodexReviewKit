@@ -312,6 +312,39 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
+    @Test func failedSettingsReadbackKeepsOnlyConfirmedChoices() async throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let transport = FakeJSONRPCTransport()
+        let model = CodexReviewSettings.ModelCatalogItem(
+            id: "next", model: "next", displayName: "Next", hidden: false,
+            supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: [],
+            supportedCyberAccessPrograms: [.standard, .daybreakBlue]
+        )
+        try await enqueueRuntimeStartResponses(
+            transport, accountEmail: "review@example.com", config: .init(model: "next", daybreak: false), models: [model]
+        )
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": home.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            transport: transport
+        )
+        await store.start()
+        await transport.enqueueRawResponse(Data(#"{"status":"okOverridden"}"#.utf8), for: "config/batchWrite")
+        await transport.enqueueFailure(.responseError(code: -32603, message: "Read failed"), for: "config/read")
+        await store.updateSettingsDaybreak(true)
+        #expect(store.settings.lastErrorMessage != nil)
+        #expect(store.settings.effectiveCyberAccessProgram == .standard)
+
+        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        await transport.enqueueFailure(.responseError(code: -32603, message: "Read failed"), for: "config/read")
+        await store.updateSettingsModel("next")
+        #expect(store.settings.lastErrorMessage != nil)
+        #expect(store.settings.selectedModel == "next")
+        #expect(store.settings.effectiveCyberAccessProgram == nil)
+        await store.stop()
+    }
+
     @Test func queuedModelEditsClearUnsupportedOverridesBeforeReviewsStart() async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -377,7 +410,7 @@ struct CodexReviewHostTests {
         await secondRead.open()
         await update.value
         #expect(store.settings.effectiveModel == "second")
-        #expect(store.modelCatalogRefresh == nil)
+        #expect(!store.isRefreshingModelCatalog)
         await store.stop()
     }
 
@@ -403,17 +436,30 @@ struct CodexReviewHostTests {
         let gate = AsyncGate()
         await transport.holdNext(method: "model/list", gate: gate)
         await enqueueSignedInModelCatalog(transport)
-        let change = try await transport.emitServerNotification(
-            method: "model/list/changed", params: ["modelProvider": "openai"]
+        let rateLimits = AsyncGate()
+        await transport.holdNext(method: "account/rateLimits/read", gate: rateLimits)
+        try await transport.enqueue(
+            AppServerAPI.Account.Read.Response(account: .chatGPT(email: "other@example.com", planType: "pro")),
+            for: "account/read"
         )
-        await store.waitForLiveAuthNotificationCompletionForTesting(change)
-        #expect(store.settings.effectiveCyberAccessProgram == nil)
+        try await transport.enqueue(
+            AppServerAPI.Account.RateLimits.Response(rateLimits: .init(limitID: "codex")),
+            for: "account/rateLimits/read"
+        )
+        let change = try await transport.emitServerNotification(
+            method: "account/updated", params: EmptyResponse()
+        )
+        await transport.waitForActiveRequests(method: "account/rateLimits/read")
+        #expect(store.isRefreshingModelCatalog)
         let cancelled = try await store.startReview(
             sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
         )
         #expect(cancelled.core.lifecycle.status == .queued)
         _ = try await store.cancelReview(jobID: cancelled.jobID, sessionID: "client")
         #expect(store.job(id: cancelled.jobID)?.core.lifecycle.status == .cancelled)
+        await rateLimits.open()
+        await store.waitForLiveAuthNotificationCompletionForTesting(change)
+        #expect(store.settings.effectiveCyberAccessProgram == nil)
         try await enqueueLiveRouteReviewStartResponses(transport, threadID: "thread", turnID: "turn")
         try await enqueueReviewCleanupResponses(transport)
         let review = try await store.startReview(

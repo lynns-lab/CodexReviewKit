@@ -122,7 +122,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         #expect(store.settings.lastErrorMessage == nil)
         #expect(await backend.settingsSnapshot().model == "before-cutover")
         await store.shutdown()
-        #expect(store.modelCatalogRefresh == nil)
+        #expect(!store.isRefreshingModelCatalog)
     }
 
     @Test func intentionalCancellationPreservesAnUnrelatedSettingsError() async throws {

@@ -109,7 +109,8 @@ struct CodexReviewStoreHistoryTests {
         #expect(await history.terminalRecords().map(\.id) == [result.jobID])
     }
 
-    @Test func executionStartUsesEligibilityRefreshedWhileSavingHistory() async throws {
+    @Test(arguments: [false, true])
+    func executionStartUsesEligibilityRefreshedWhileSavingHistory(cancelWhileRefreshing: Bool) async throws {
         let entered = AsyncGate()
         let release = AsyncGate()
         let history = ReviewHistoryPersistenceProbe(executionWriteEntered: entered, executionWriteRelease: release)
@@ -127,6 +128,24 @@ struct CodexReviewStoreHistoryTests {
             )
         }
         try await entered.wait(timeout: .seconds(2), operation: "execution start")
+        if cancelWhileRefreshing {
+            let refresh = store.beginModelCatalogRefresh()
+            defer { store.finishModelCatalogRefresh(refresh) }
+            await release.open()
+            try #require(await waitForHistoryTestCondition { !store.reviewWorkerTasks.isEmpty })
+            let jobID = try #require(store.jobs.first?.id)
+            let worker = try #require(store.reviewWorkerTasks[jobID])
+            let finished = AsyncGate()
+            Task {
+                await worker.value
+                await finished.open()
+            }
+            _ = try await store.cancelReview(jobID: jobID, sessionID: "session")
+            try await finished.wait(timeout: .seconds(2), operation: "cancelled worker")
+            #expect(try await request.value.core.lifecycle.status == .cancelled)
+            #expect(store.isRefreshingModelCatalog)
+            return
+        }
         model.supportedCyberAccessPrograms = [.standard, .daybreakRed]
         await backend.setSettingsSnapshot(.init(model: model.model, daybreak: false, models: [model]))
         store.requestModelCatalogRefresh()

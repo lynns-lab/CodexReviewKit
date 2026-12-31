@@ -309,6 +309,7 @@ struct StatusView: View {
             .disabled(
                 store.serverState != .running
                     || settings.isLoading
+                    || store.isRefreshingModelCatalog
                     || settings.displayedModels.isEmpty
             )
             if store.serverState == .running, let message = settings.lastErrorMessage {
