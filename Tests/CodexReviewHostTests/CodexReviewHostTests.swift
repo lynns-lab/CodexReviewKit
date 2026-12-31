@@ -345,13 +345,16 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test func queuedSettingsUseTheCatalogFromThePrecedingWrite() async throws {
+    @Test(arguments: [false, true])
+    func queuedSettingsUseTheCatalogFromThePrecedingWrite(notification: Bool) async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
         let model = CodexReviewSettings.ModelCatalogItem(
             id: "gpt-5", model: "gpt-5", displayName: "GPT-5", hidden: false,
-            supportedReasoningEfforts: [.init(reasoningEffort: .high, description: "High")],
+            supportedReasoningEfforts: [
+                .init(reasoningEffort: .high, description: "High"), .init(reasoningEffort: .medium, description: "Medium"),
+            ],
             defaultReasoningEffort: .high, supportedServiceTiers: [.fast],
             supportedCyberAccessPrograms: [.standard, .daybreakBlue]
         )
@@ -367,27 +370,48 @@ struct CodexReviewHostTests {
         )
         await store.start()
         let first = AsyncGate()
+        let middle = AsyncGate()
         let last = AsyncGate()
         await transport.holdNext(method: "config/batchWrite", gate: first)
+        await transport.holdNext(method: "config/batchWrite", gate: middle)
+        await transport.holdNext(method: "config/batchWrite", gate: last)
         for _ in 0..<3 {
             await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
         }
-        await enqueueSignedInModelCatalog(transport, program: "daybreakRed")
-        await transport.beforeReturningNextResponse(method: "model/list") {
-            await transport.holdNext(method: "config/batchWrite", gate: last)
+        if notification {
+            await enqueueSignedInModelCatalog(transport, program: "daybreakRed")
+        } else {
+            await transport.enqueueRawResponse(Data("""
+            {"config":{"review_model":"gpt-5","daybreak":true,"features":{"fast_mode":false}}}
+            """.utf8), for: "config/read")
+            var updated = model
+            updated.supportedCyberAccessPrograms = [.standard, .daybreakRed]
+            try await transport.enqueue(AppServerAPI.Model.List.Response(data: [updated]), for: "model/list")
+            await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
         }
         let write = Task { await store.updateSettingsServiceTier(.normal) }
         await transport.waitForActiveRequests(method: "config/batchWrite")
-        await store.clearSettingsReasoningEffort()
+        await store.updateSettingsReasoningEffort(notification ? .medium : nil)
         await store.updateSettingsServiceTier(.fast)
         await store.updateSettingsDaybreak(false)
         await first.open()
+        try #require(await waitUntil(timeout: .seconds(2)) {
+            await transport.recordedRequests().count { $0.method == "config/batchWrite" } == 2
+        })
+        if notification {
+            let change = try await transport.emitServerNotification(
+                method: "model/list/changed", params: ["modelProvider": "openai"]
+            )
+            await store.waitForLiveAuthNotificationCompletionForTesting(change)
+        }
+        await middle.open()
         try #require(await waitUntil(timeout: .seconds(2)) {
             await transport.recordedRequests().count { $0.method == "config/batchWrite" } == 3
         })
         #expect(store.settings.effectiveModelItem?.daybreakProgram == .daybreakRed)
         await last.open()
         await write.value
+        #expect(await transport.recordedRequests().count { $0.method == "model/list" } == 2)
         #expect(store.settings.selectedServiceTier == nil)
         #expect(store.settings.selectedDaybreak == false)
         #expect(store.settings.lastErrorMessage == nil)

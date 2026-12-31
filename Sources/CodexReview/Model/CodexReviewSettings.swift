@@ -365,13 +365,23 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
 
 package extension CodexReviewSettings {
 struct Snapshot: Equatable, Sendable {
+    package enum CatalogState: Equatable, Sendable {
+        case current
+        case invalidated
+        case failed(String)
+    }
+
     package var model: String?
     package var fallbackModel: String?
     package var reasoningEffort: CodexReviewSettings.ReasoningEffort?
     package var serviceTier: CodexReviewSettings.ServiceTier?
     package var daybreak: Bool?
     package var models: [CodexReviewSettings.ModelCatalogItem]
-    package var modelCatalogErrorMessage: String?
+    package var catalogState: CatalogState = .current
+
+    package var modelCatalogErrorMessage: String? {
+        if case .failed(let message) = catalogState { message } else { nil }
+    }
 
     package init(
         model: String? = nil,

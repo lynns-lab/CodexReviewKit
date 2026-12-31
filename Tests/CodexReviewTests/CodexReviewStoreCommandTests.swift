@@ -173,6 +173,29 @@ struct CodexReviewStoreCommandTests {
         #expect(await backend.recordedCommands().isEmpty)
     }
 
+    @Test func cancellingCatalogBlockedReviewLetsAutomaticReviewStart() async throws {
+        let backend = FakeCodexReviewBackend(settings: .init(daybreak: true))
+        let store = CodexReviewStore.makeTestingStore(
+            backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
+        )
+        try await withStoreCommandTestCleanup(backend: backend, store: store) {
+            await store.refreshSettings()
+            let refresh = store.beginModelCatalogRefresh()
+            defer { store.finishModelCatalogRefresh(refresh) }
+            let request = CodexReviewAPI.Start.Request(cwd: "/tmp/project", target: .uncommittedChanges)
+            let first = try await store.startReview(sessionID: "first", request: request, waitTimeout: .zero)
+            await store.updateSettingsDaybreak(nil)
+            let second = try await store.startReview(sessionID: "second", request: request, waitTimeout: .zero)
+            #expect(first.core.lifecycle.status == .queued)
+            #expect(second.core.lifecycle.status == .queued)
+            _ = try await store.cancelReview(jobID: first.jobID, sessionID: "first")
+            try await backend.waitForStartReview(timeout: .seconds(2))
+            #expect(store.isRefreshingModelCatalog)
+            await backend.yield(.completedReview(summary: "Done", text: "No findings."))
+            _ = try await store.awaitReview(sessionID: "second", jobID: second.jobID, timeout: .seconds(2))
+        }
+    }
+
     @Test func closingOneSessionOnlyCancelsItsQueuedReviews() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(

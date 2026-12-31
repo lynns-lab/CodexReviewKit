@@ -70,7 +70,7 @@ package final class CodexReviewSettingsService {
     }
 
     private enum SettingsIntent {
-        case refresh
+        case refresh(onlyIfInvalidated: Bool)
         case model(String?)
         case reasoningEffort(CodexReviewSettings.ReasoningEffort?)
         case serviceTier(CodexReviewSettings.ServiceTier?)
@@ -553,8 +553,8 @@ package final class CodexReviewSettingsService {
         _ = await submitRefresh()
     }
 
-    package func submitRefresh() async -> CodexReviewSettingsSubmissionReceipt {
-        await submit(.refresh)
+    package func submitRefresh(onlyIfInvalidated: Bool = false) async -> CodexReviewSettingsSubmissionReceipt {
+        await submit(.refresh(onlyIfInvalidated: onlyIfInvalidated))
     }
 
     package func updateModel(_ model: String?) async {
@@ -648,7 +648,10 @@ package final class CodexReviewSettingsService {
         while cutoverPhase.permitsDispatch(for: epoch) {
             let refreshIntents = takeQueuedRefreshIntents(for: epoch)
             if refreshIntents.isEmpty == false {
-                if cutoverPhase.isDrainingSource(epoch) == false {
+                // A dependent settings write may already have handled a queued notification.
+                let requested = refreshIntents.contains { if case .refresh(false) = $0.intent { true } else { false } }
+                if !cutoverPhase.isDrainingSource(epoch),
+                   requested || backend.currentSettingsSnapshot.catalogState == .invalidated {
                     if let error = await performRefresh() {
                         if retainingFailedIntents {
                             queuedIntents.insert(contentsOf: refreshIntents, at: 0)
@@ -741,7 +744,7 @@ package final class CodexReviewSettingsService {
     ) async -> (any Error)? {
         // A confirmed model write can outlive a failed readback. Resolve dependent
         // edits against a fresh catalog while still allowing global preferences.
-        let needsRefresh = backend.currentSettingsSnapshot.modelCatalogErrorMessage != nil
+        let needsRefresh = backend.currentSettingsSnapshot.catalogState != .current
             && intents.contains { $0.intent.needsModelCatalog }
         var failure = needsRefresh ? await performRefresh() : nil
         let previous = lastPersistedSelection
@@ -835,8 +838,8 @@ package final class CodexReviewSettingsService {
         var result = settingsStore.normalizeSelection(
             selection,
             catalog: settingsStore.models,
-            validateReasoningEffort: modelChanged || (revalidate && selection.reasoningEffort != baseline.reasoningEffort),
-            validateServiceTier: modelChanged || (revalidate && selection.serviceTier != baseline.serviceTier)
+            baseline: baseline,
+            revalidate: revalidate
         )
         // If the intended switch was rejected, an unsupported queued choice
         // is not a request to remove the original model's override.

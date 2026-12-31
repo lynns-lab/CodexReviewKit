@@ -1785,7 +1785,7 @@ public final class CodexReviewStore {
         !pendingModelCatalogRefreshes.isEmpty
     }
 
-    package func requestModelCatalogRefresh() {
+    package func requestModelCatalogRefresh(onlyIfInvalidated: Bool = false) {
         let refresh = beginModelCatalogRefresh()
         settings.invalidateModelCatalog()
         guard startRegisteredStoreWork(
@@ -1795,7 +1795,7 @@ public final class CodexReviewStore {
                 defer { store.finishModelCatalogRefresh(refresh) }
                 // Replacement loads its own catalog. A deferred refresh could wait for a failed restart.
                 guard store.settingsService.runtimeCutoverStatus == .active else { return }
-                let receipt = await store.settingsService.submitRefresh()
+                let receipt = await store.settingsService.submitRefresh(onlyIfInvalidated: onlyIfInvalidated)
                 await receipt.waitUntilCompleted()
             }
         ) != nil else {

@@ -120,8 +120,8 @@ package final class SettingsStore {
     package func normalizeSelection(
         _ selection: Selection,
         catalog: [CodexReviewSettings.ModelCatalogItem],
-        validateReasoningEffort: Bool = false,
-        validateServiceTier: Bool = false
+        baseline: Selection? = nil,
+        revalidate: Bool = false
     ) -> Selection {
         let effectiveModel = selection.model ?? fallbackModel
         guard let effectiveModel,
@@ -131,19 +131,27 @@ package final class SettingsStore {
         }
 
         var result = selection
+        let modelChanged = baseline.map { $0.model != selection.model } ?? false
         let reasoningEffort = selection.reasoningEffort
+        let validateReasoningEffort = modelChanged || (revalidate && reasoningEffort != baseline?.reasoningEffort)
         let supportedReasoningEfforts = selectedModel.supportedReasoningEfforts.map(\.reasoningEffort)
         if validateReasoningEffort, let reasoningEffort, !supportedReasoningEfforts.contains(reasoningEffort) {
             result.reasoningEffort = nil
         }
 
         if let serviceTier = selection.serviceTier, serviceTier != .normal {
-            if let supported = selectedModel.supportedServiceTiers.first(where: {
-                $0 == serviceTier || ($0.isFast && serviceTier.isFast)
+            // Already configured tiers can be unavailable. Only offer and save
+            // a new tier when the model and the active configuration allow it.
+            let tierChanged = baseline.map { $0.serviceTier != serviceTier } ?? false
+            let options = tierChanged ? selectedModel.availableServiceTiers : selectedModel.serviceTiers
+            if let supported = options.first(where: {
+                $0.id == serviceTier || ($0.id.isFast && serviceTier.isFast)
             }) {
-                result.serviceTier = supported
-            } else if validateServiceTier {
+                result.serviceTier = supported.id
+            } else if modelChanged || (revalidate && tierChanged) {
                 result.serviceTier = nil
+            } else if tierChanged {
+                result.serviceTier = baseline?.serviceTier
             }
         }
         return result

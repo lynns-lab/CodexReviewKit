@@ -1326,9 +1326,9 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
 
     private func invalidateModelCatalog(errorMessage: String? = nil) {
         currentSettingsSnapshot.models.removeAll()
-        currentSettingsSnapshot.modelCatalogErrorMessage = errorMessage
+        currentSettingsSnapshot.catalogState = errorMessage.map { .failed($0) } ?? .invalidated
         if catalogRead == .idle, errorMessage == nil {
-            attachedStore?.requestModelCatalogRefresh()
+            attachedStore?.requestModelCatalogRefresh(onlyIfInvalidated: true)
             return
         }
         if catalogRead != .idle { catalogRead = .invalidated }
@@ -1366,11 +1366,11 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 if catalogRead == .reading {
                     if let failure = error as? AppServerCodexReviewBackend.ModelCatalogReadFailure {
                         currentSettingsSnapshot = failure.settings
-                        currentSettingsSnapshot.modelCatalogErrorMessage = failure.cause.localizedDescription
+                        currentSettingsSnapshot.catalogState = .failed(failure.cause.localizedDescription)
                         throw failure.cause
                     }
                     if currentSettingsSnapshot.models.isEmpty {
-                        currentSettingsSnapshot.modelCatalogErrorMessage = error.localizedDescription
+                        currentSettingsSnapshot.catalogState = .failed(error.localizedDescription)
                     }
                     throw error
                 }
