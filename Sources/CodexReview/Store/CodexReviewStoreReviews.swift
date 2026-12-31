@@ -109,6 +109,7 @@ extension CodexReviewStore {
             request: validatedRequest,
             workAdmission: workAdmission
         )
+        let daybreak = settings.selectedDaybreak
         defer {
             finishHistoryStartReceipt(receipt)
             scheduleQueuedReviewStarts()
@@ -157,6 +158,7 @@ extension CodexReviewStore {
             ordinal: receipt.ordinal,
             request: validatedRequest,
             model: started.model,
+            daybreak: daybreak,
             admission: admission
         )
         queuedReviewStarts[jobID] = queued
@@ -166,26 +168,33 @@ extension CodexReviewStore {
     package func makeReviewWorker(
         jobID: String,
         sessionID: String,
-        request: CodexReviewAPI.Start.Request,
-        effectiveModel: String?,
-        admission: ReviewStartAdmission
+        start: QueuedReviewStart
     ) -> Task<Void, Never>? {
         startRegisteredStoreWork(
             kind: .reviewWorker(jobID: jobID),
             cancelledBeforeEntry: .runFinalizer { store in
                 await store.finishReviewWorkerCancelledBeforeStart(
                     jobID: jobID,
-                    admission: admission
+                    admission: start.admission
                 )
             }
         ) { @MainActor store in
-            await store.runReviewWorker(
+            // The account or catalog may have changed while the execution start was being saved.
+            while start.daybreak != nil, let refresh = store.modelCatalogRefresh {
+                await refresh.waitUntilCompleted()
+            }
+            guard !Task.isCancelled, store.job(id: jobID)?.isTerminal == false else {
+                await store.finishReviewWorkerCancelledBeforeStart(jobID: jobID, admission: start.admission)
+                return
+            }
+            let request = CodexReviewBackendModel.Review.Start(
                 jobID: jobID,
                 sessionID: sessionID,
-                request: request,
-                effectiveModel: effectiveModel,
-                admission: admission
+                request: start.request,
+                model: start.model,
+                cyberAccessProgram: store.settings.cyberAccessProgram(for: start.model, daybreak: start.daybreak)
             )
+            await store.runReviewWorker(request, admission: start.admission)
         }
     }
 
@@ -214,12 +223,10 @@ extension CodexReviewStore {
     }
 
     private func runReviewWorker(
-        jobID: String,
-        sessionID: String,
-        request validatedRequest: CodexReviewAPI.Start.Request,
-        effectiveModel: String?,
+        _ startRequest: CodexReviewBackendModel.Review.Start,
         admission: ReviewStartAdmission
     ) async {
+        let jobID = startRequest.jobID
         guard let job = job(id: jobID) else {
             removeStartingReviewOwnership(for: jobID, ifOwnedBy: admission)
             reviewWorkerTasks.removeValue(forKey: jobID)
@@ -227,12 +234,6 @@ extension CodexReviewStore {
             resumeReviewWaiters(for: jobID)
             return
         }
-        let startRequest = CodexReviewBackendModel.Review.Start(
-            jobID: jobID,
-            sessionID: sessionID,
-            request: validatedRequest,
-            model: effectiveModel
-        )
         var inputs: ReviewWorkerInputs?
         var unpublishedAttempt: StoreReviewActiveAttempt?
         var cleanupCancellationRequest: ReviewCancellationRequestReceipt?

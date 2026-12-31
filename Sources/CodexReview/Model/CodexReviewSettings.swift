@@ -10,6 +10,15 @@ package enum CodexReviewSettings {
         case model(String?)
         case reasoningEffort(ReasoningEffort?)
         case serviceTier(ServiceTier?)
+        case daybreak(Bool?)
+    }
+
+    package enum CyberAccessProgram: String, Codable, Sendable {
+        case standard
+        case daybreakBlue
+        case daybreakRed
+
+        package var isDaybreak: Bool { self != .standard }
     }
 }
 
@@ -150,12 +159,24 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
     package let defaultReasoningEffort: CodexReviewSettings.ReasoningEffort
     package var serviceTiers: [CodexReviewSettings.ServiceTierOption]
     package var defaultServiceTier: CodexReviewSettings.ServiceTier?
+    package var supportedCyberAccessPrograms: [CyberAccessProgram]
 
     package let isDefault: Bool
 
     package var availableServiceTiers: [CodexReviewSettings.ServiceTierOption] { serviceTiers.filter(\.isAvailable) }
 
     package var supportedServiceTiers: [CodexReviewSettings.ServiceTier] { serviceTiers.map(\.id) }
+
+    // Codex saves one Daybreak preference and prefers Blue when both programs are advertised.
+    package var daybreakProgram: CyberAccessProgram? {
+        if supportedCyberAccessPrograms.contains(.daybreakBlue) { return .daybreakBlue }
+        if supportedCyberAccessPrograms.contains(.daybreakRed) { return .daybreakRed }
+        return nil
+    }
+
+    private struct AccessPrograms: Codable {
+        let cyber: [String]
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -167,6 +188,7 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         case supportedServiceTiers = "additionalSpeedTiers"
         case serviceTiers
         case defaultServiceTier
+        case availableAccessPrograms
         case isDefault
     }
 
@@ -237,6 +259,7 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         supportedReasoningEfforts: [CodexReviewSettings.ReasoningOption],
         defaultReasoningEffort: CodexReviewSettings.ReasoningEffort,
         supportedServiceTiers: [CodexReviewSettings.ServiceTier],
+        supportedCyberAccessPrograms: [CyberAccessProgram] = [],
         isDefault: Bool = false
     ) {
         self.id = id
@@ -246,6 +269,7 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         self.supportedReasoningEfforts = supportedReasoningEfforts
         self.defaultReasoningEffort = defaultReasoningEffort
         self.serviceTiers = supportedServiceTiers.map { .init(id: $0, name: nil) }
+        self.supportedCyberAccessPrograms = supportedCyberAccessPrograms
         self.isDefault = isDefault
     }
 
@@ -278,6 +302,8 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         serviceTiers = candidates.filter { option in
             seen.insert(option.id.isFast ? .fast : option.id).inserted
         }
+        let programs = try container.decodeIfPresent(AccessPrograms.self, forKey: .availableAccessPrograms)
+        supportedCyberAccessPrograms = programs?.cyber.compactMap(CyberAccessProgram.init(rawValue:)) ?? []
         isDefault = try container.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
     }
 
@@ -291,6 +317,12 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         try container.encode(defaultReasoningEffort, forKey: .defaultReasoningEffort)
         try container.encode(serviceTiers, forKey: .serviceTiers)
         try container.encodeIfPresent(defaultServiceTier, forKey: .defaultServiceTier)
+        if !supportedCyberAccessPrograms.isEmpty {
+            try container.encode(
+                AccessPrograms(cyber: supportedCyberAccessPrograms.map(\.rawValue)),
+                forKey: .availableAccessPrograms
+            )
+        }
         try container.encode(isDefault, forKey: .isDefault)
     }
 
@@ -331,6 +363,7 @@ struct Snapshot: Equatable, Sendable {
     package var fallbackModel: String?
     package var reasoningEffort: CodexReviewSettings.ReasoningEffort?
     package var serviceTier: CodexReviewSettings.ServiceTier?
+    package var daybreak: Bool?
     package var models: [CodexReviewSettings.ModelCatalogItem]
 
     package init(
@@ -338,12 +371,14 @@ struct Snapshot: Equatable, Sendable {
         fallbackModel: String? = nil,
         reasoningEffort: CodexReviewSettings.ReasoningEffort? = nil,
         serviceTier: CodexReviewSettings.ServiceTier? = nil,
+        daybreak: Bool? = nil,
         models: [CodexReviewSettings.ModelCatalogItem] = []
     ) {
         self.model = model
         self.fallbackModel = fallbackModel
         self.reasoningEffort = reasoningEffort
         self.serviceTier = serviceTier
+        self.daybreak = daybreak
         self.models = models
     }
 }
@@ -356,6 +391,7 @@ package extension CodexReviewSettings.Snapshot {
             case .model(let value): model = value
             case .reasoningEffort(let value): reasoningEffort = value
             case .serviceTier(let value): serviceTier = value
+            case .daybreak(let value): daybreak = value
             }
         }
     }

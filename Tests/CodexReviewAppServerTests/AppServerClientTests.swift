@@ -1794,8 +1794,11 @@ struct AppServerClientTests {
         }
     }
 
-    @Test(arguments: [true, false])
-    func settingsReadLoadsConfigAndModelCatalog(ultrafastEnabled: Bool) async throws {
+    @Test(arguments: [true, false], [CodexReviewBackendModel.Account.Kind.chatGPT, .apiKey])
+    func settingsReadLoadsConfigAndModelCatalog(
+        ultrafastEnabled: Bool,
+        accountKind: CodexReviewBackendModel.Account.Kind
+    ) async throws {
         let modelList = Data("""
         {
           "data": [
@@ -1816,6 +1819,7 @@ struct AppServerClientTests {
               "defaultReasoningEffort": "future-effort",
               "defaultServiceTier": "ultrafast",
               "serviceTiers": [{"id": "priority", "name": "Fast"}, {"id": "ultrafast", "name": "Ultrafast"}],
+              "availableAccessPrograms": {"cyber": ["standard", "futureProgram", "daybreakRed", "daybreakBlue"]},
               "additionalSpeedTiers": ["fast", "ultrafast", "flex"],
               "isDefault": true
             }
@@ -1833,13 +1837,13 @@ struct AppServerClientTests {
                 reviewModel: "gpt-5.6-sol",
                 modelReasoningEffort: "ultra",
                 serviceTier: "ultrafast",
-                features: .init(ultrafastMode: true)
+                features: .init(ultrafastMode: true, apiKeyCyberAccessPrograms: false)
             )),
             for: "config/read"
         )
         let backend = AppServerCodexReviewBackend(client: .init(transport: transport))
 
-        let settings = try await backend.readSettings()
+        let settings = try await backend.readSettings(for: accountKind)
 
         #expect(settings.model == "gpt-5.6-sol")
         #expect(settings.fallbackModel == "gpt-5")
@@ -1856,6 +1860,11 @@ struct AppServerClientTests {
         #expect(settings.models.first?.supportedServiceTiers.map(\.rawValue) == ["priority", "ultrafast", "flex"])
         #expect(settings.models.first?.availableServiceTiers.map(\.displayName) == (ultrafastEnabled ? ["Fast", "Ultrafast", "Flex"] : ["Fast", "Flex"]))
         #expect(settings.models.first?.defaultServiceTier?.rawValue == "ultrafast")
+        if accountKind == .apiKey {
+            #expect(settings.models.first?.supportedCyberAccessPrograms == [])
+        } else {
+            #expect(settings.models.first?.daybreakProgram == .daybreakBlue)
+        }
         #expect(settings.models.first?.isDefault == true)
     }
 
@@ -2074,6 +2083,7 @@ struct AppServerClientTests {
         #expect(object["sessionStartSource"] as? String == "startup")
         #expect(object["threadSource"] as? String == "user")
         #expect(object["sandbox"] == nil)
+        #expect(object["daybreakEnabled"] == nil)
 
         let turnStart = try #require(
             await transport.recordedRequests().first { $0.method == "turn/start" }
@@ -2084,6 +2094,7 @@ struct AppServerClientTests {
         )
         #expect(turnStartParams.threadID == "thread-1")
         #expect(turnStartParams.cwd == "/tmp/project")
+        #expect(turnStartParams.cyberAccessProgram == nil)
         #expect(turnStartParams.input == [
             .skill(
                 name: "review-agent",
@@ -2769,12 +2780,17 @@ struct AppServerClientTests {
             jobID: "job-1",
             sessionID: "session-1",
             request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
-            model: "gpt-5.5"
+            model: "gpt-5.5",
+            cyberAccessProgram: .standard
         ), admission: ReviewStartAdmission())
 
         let threadStart = try #require(await transport.recordedRequests().first { $0.method == "thread/start" })
         let params = try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: threadStart.params)
         #expect(params.model == "gpt-5.5")
+        #expect(params.daybreakEnabled == false)
+        let turnStart = try #require(await transport.recordedRequests().first { $0.method == "turn/start" })
+        let turn = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turnStart.params)
+        #expect(turn.cyberAccessProgram == .standard)
         #expect(run.model == "gpt-5.5")
     }
 
@@ -3797,7 +3813,8 @@ struct AppServerClientTests {
                 jobID: "job-1",
                 sessionID: "session-1",
                 request: .init(cwd: "/tmp/project", target: .baseBranch("main")),
-                model: "gpt-5"
+                model: "gpt-5",
+                cyberAccessProgram: .daybreakRed
             ),
             reason: .init(
                 message: "Network unavailable; waiting to reconnect.",
@@ -3826,6 +3843,7 @@ struct AppServerClientTests {
         let restartParams = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: restart.params)
         #expect(restartParams.threadID == "thread-1")
         #expect(restartParams.cwd == "/tmp/project")
+        #expect(restartParams.cyberAccessProgram == .daybreakRed)
         #expect(restartParams.input == [
             .skill(
                 name: "review-agent",

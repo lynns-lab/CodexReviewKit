@@ -203,8 +203,17 @@ struct CodexReviewHostTests {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
-        let initial = AppServerAPI.Config.Snapshot(reviewModel: "review-model", modelReasoningEffort: "ultra")
-        try await enqueueRuntimeStartResponses(transport, accountEmail: "review@example.com", config: initial)
+        let initial = AppServerAPI.Config.Snapshot(
+            reviewModel: "review-model", modelReasoningEffort: "ultra", daybreak: true
+        )
+        let model = try JSONDecoder().decode(CodexReviewSettings.ModelCatalogItem.self, from: Data("""
+        {
+          "model": "review-model", "id": "review-model", "displayName": "Review Model", "hidden": false,
+          "supportedReasoningEfforts": [],
+          "availableAccessPrograms": {"cyber": ["standard", "daybreakBlue"], "daybreakAvailability": "available"}
+        }
+        """.utf8))
+        try await enqueueRuntimeStartResponses(transport, accountEmail: "review@example.com", config: initial, models: [model])
         let server = ControlledMCPHTTPServer(endpoint: try #require(URL(string: "http://127.0.0.1:9417/mcp")))
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": home.path],
@@ -215,22 +224,43 @@ struct CodexReviewHostTests {
         )
 
         await store.start()
+        store.suspendReviewStarts()
         try await enqueueLiveRouteReviewStartResponses(transport, threadID: "first-thread", turnID: "first-turn")
         try await enqueueReviewCleanupResponses(transport)
         let review = try await store.startReview(
             sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
         )
+        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        await store.updateSettingsDaybreak(false)
+        #expect(store.settings.effectiveCyberAccessProgram == .standard)
+        let preference = try #require(await transport.recordedRequests().first { $0.method == "config/batchWrite" })
+        let preferenceParams = try #require(JSONSerialization.jsonObject(with: preference.params) as? [String: Any])
+        let daybreakEdit = try #require((preferenceParams["edits"] as? [[String: Any]])?.first)
+        #expect(daybreakEdit["keyPath"] as? String == "daybreak")
+        #expect(daybreakEdit["value"] as? Bool == false)
+        store.resumeReviewStarts()
         try #require(await StoreSnapshotProbe(store: store).waitUntil {
             $0.job()?.activeRun?.turnID == "first-turn"
         } != nil)
         let start = try #require(await transport.recordedRequests().first { $0.method == "thread/start" })
         let threadParams = try #require(JSONSerialization.jsonObject(with: start.params) as? [String: Any])
         #expect(threadParams["model"] as? String == "review-model")
+        #expect(threadParams["daybreakEnabled"] as? Bool == true)
+        let turn = try #require(await transport.recordedRequests().first { $0.method == "turn/start" })
+        let turnParams = try #require(JSONSerialization.jsonObject(with: turn.params) as? [String: Any])
+        #expect(turnParams["cyberAccessProgram"] as? String == "daybreakBlue")
         try await emitInterruptedTurn(transport, threadID: "first-thread", turnID: "first-turn", message: "Finished test")
         _ = try await store.awaitReview(sessionID: "client", jobID: review.jobID, timeout: .seconds(2))
 
         #expect(store.settings.selectedReasoningEffort == .ultra)
         #expect(store.auth.selectedAccount?.accountKey == "review@example.com")
+
+        // Removing the user override can expose a lower-priority Daybreak setting.
+        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        try await transport.enqueue(AppServerAPI.Config.Read.Response(config: initial), for: "config/read")
+        try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+        await store.updateSettingsDaybreak(nil)
+        #expect(store.settings.effectiveCyberAccessProgram == .daybreakBlue)
 
         let effort = try #require(CodexReviewSettings.ReasoningEffort(rawValue: "future-effort"))
         let beforeWrite = await transport.recordedRequests().count
@@ -244,7 +274,7 @@ struct CodexReviewHostTests {
         #expect(edit["keyPath"] as? String == "model_reasoning_effort")
         #expect(edit["value"] as? String == effort.rawValue)
         #expect(store.settings.selectedReasoningEffort == effort)
-        #expect(store.backend.initialSettingsSnapshot.reasoningEffort == effort)
+        #expect(store.backend.currentSettingsSnapshot.reasoningEffort == effort)
         #expect(store.settings.lastErrorMessage == nil)
 
         func enqueueSettingsRead(_ effort: String) async throws {
@@ -257,7 +287,7 @@ struct CodexReviewHostTests {
         await transport.enqueueRawResponse(Data(#"{"status":"okOverridden"}"#.utf8), for: "config/batchWrite")
         try await enqueueSettingsRead("high")
         await store.updateSettingsReasoningEffort(.low)
-        #expect(store.backend.initialSettingsSnapshot.reasoningEffort == .high)
+        #expect(store.backend.currentSettingsSnapshot.reasoningEffort == .high)
 
         await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
         try await enqueueSettingsRead("medium")
@@ -266,19 +296,152 @@ struct CodexReviewHostTests {
         }
         await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
         await store.clearSettingsReasoningEffort()
-        #expect(store.backend.initialSettingsSnapshot.reasoningEffort == .medium)
-        #expect(store.backend.initialSettingsSnapshot.serviceTier == .flex)
+        #expect(store.backend.currentSettingsSnapshot.reasoningEffort == .medium)
+        #expect(store.backend.currentSettingsSnapshot.serviceTier == .flex)
         #expect(store.settings.selectedServiceTier == .flex)
         #expect(store.settings.lastErrorMessage == nil)
 
         await transport.enqueueFailure(.responseError(code: -32602, message: "Invalid effort"), for: "config/batchWrite")
         await store.updateSettingsReasoningEffort(.high)
         #expect(store.settings.lastErrorMessage != nil)
-        #expect(store.backend.initialSettingsSnapshot.reasoningEffort == .medium)
+        #expect(store.backend.currentSettingsSnapshot.reasoningEffort == .medium)
 
         try await enqueueSettingsRead("ultra")
         await store.refreshSettings()
         #expect(store.settings.selectedReasoningEffort == .ultra)
+        await store.stop()
+    }
+
+    @Test func queuedModelEditsClearUnsupportedOverridesBeforeReviewsStart() async throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let transport = FakeJSONRPCTransport()
+        let initial = AppServerAPI.Config.Snapshot(
+            model: "original", modelReasoningEffort: "high", serviceTier: "fast", daybreak: true
+        )
+        let models: [CodexReviewSettings.ModelCatalogItem] = [
+            .init(
+                id: "first", model: "first", displayName: "First", hidden: false,
+                supportedReasoningEfforts: [.init(reasoningEffort: .high, description: "High")],
+                defaultReasoningEffort: .high, supportedServiceTiers: [.fast]
+            ),
+            .init(
+                id: "second", model: "second", displayName: "Second", hidden: false,
+                supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: []
+            ),
+        ]
+        try await enqueueRuntimeStartResponses(transport, accountEmail: "review@example.com", config: initial, models: models)
+        await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": home.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            transport: transport
+        )
+        await store.start()
+        for name in ["first", "second"] {
+            var config = initial
+            config.reviewModel = name
+            if name == "second" {
+                config.modelReasoningEffort = nil
+                config.serviceTier = nil
+            }
+            await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+            try await transport.enqueue(AppServerAPI.Config.Read.Response(config: config), for: "config/read")
+            try await transport.enqueue(AppServerAPI.Model.List.Response(data: models), for: "model/list")
+            await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        }
+        let firstWrite = AsyncGate()
+        let secondRead = AsyncGate()
+        await transport.holdNext(method: "config/batchWrite", gate: firstWrite)
+        await transport.beforeReturningNextResponse(method: "model/list") {
+            await transport.holdNext(method: "model/list", gate: secondRead)
+        }
+        let update = Task { await store.updateSettingsModel("first") }
+        await transport.waitForActiveRequests(method: "config/batchWrite")
+        await store.updateSettingsModel("second")
+        await firstWrite.open()
+        try #require(await waitUntil(timeout: .seconds(2)) {
+            await transport.recordedRequests().count { $0.method == "model/list" } == 3
+        })
+        let writes = await transport.recordedRequests().filter { $0.method == "config/batchWrite" }
+        let write = try #require(writes.last)
+        let params = try #require(JSONSerialization.jsonObject(with: write.params) as? [String: Any])
+        let edits = try #require(params["edits"] as? [[String: Any]])
+        #expect(edits.compactMap { $0["keyPath"] as? String } == ["review_model", "model_reasoning_effort", "service_tier"])
+        #expect(edits.dropFirst().allSatisfy { $0["value"] is NSNull })
+        let review = try await store.startReview(
+            sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
+        )
+        #expect(review.core.lifecycle.status == .queued)
+        _ = try await store.cancelReview(jobID: review.jobID, sessionID: "client")
+        await secondRead.open()
+        await update.value
+        #expect(store.settings.effectiveModel == "second")
+        #expect(store.modelCatalogRefresh == nil)
+        await store.stop()
+    }
+
+    @Test func reviewsUseTheRefreshedCatalogAfterModelAndEligibilityChanges() async throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let transport = FakeJSONRPCTransport()
+        let config = AppServerAPI.Config.Snapshot(model: "default-model", daybreak: true)
+        try await enqueueRuntimeStartResponses(transport, accountEmail: "review@example.com", config: config)
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": home.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            transport: transport
+        )
+        await store.start()
+        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        await enqueueSignedInModelCatalog(transport, program: "daybreakRed")
+        await store.updateSettingsModel("gpt-5")
+        try #require(await waitUntil(timeout: .seconds(2)) {
+            store.settings.effectiveCyberAccessProgram == .daybreakRed
+        })
+
+        let gate = AsyncGate()
+        await transport.holdNext(method: "model/list", gate: gate)
+        await enqueueSignedInModelCatalog(transport)
+        let change = try await transport.emitServerNotification(
+            method: "model/list/changed", params: ["modelProvider": "openai"]
+        )
+        await store.waitForLiveAuthNotificationCompletionForTesting(change)
+        #expect(store.settings.effectiveCyberAccessProgram == nil)
+        let cancelled = try await store.startReview(
+            sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
+        )
+        #expect(cancelled.core.lifecycle.status == .queued)
+        _ = try await store.cancelReview(jobID: cancelled.jobID, sessionID: "client")
+        #expect(store.job(id: cancelled.jobID)?.core.lifecycle.status == .cancelled)
+        try await enqueueLiveRouteReviewStartResponses(transport, threadID: "thread", turnID: "turn")
+        try await enqueueReviewCleanupResponses(transport)
+        let review = try await store.startReview(
+            sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
+        )
+        await gate.open()
+        try #require(await StoreSnapshotProbe(store: store).waitUntil {
+            $0.job(review.jobID)?.activeRun?.turnID == "turn"
+        } != nil)
+        let turn = try #require(await transport.recordedRequests().first { $0.method == "turn/start" })
+        let params = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params)
+        #expect(params.cyberAccessProgram == .daybreakBlue)
+        try await emitInterruptedTurn(transport, threadID: "thread", turnID: "turn", message: "Finished test")
+        _ = try await store.awaitReview(sessionID: "client", jobID: review.jobID, timeout: .seconds(2))
+
+        await transport.enqueueFailure(.responseError(code: -32603, message: "Refresh failed"), for: "config/read")
+        let failure = try await transport.emitServerNotification(
+            method: "model/list/changed", params: ["modelProvider": "openai"]
+        )
+        await store.waitForLiveAuthNotificationCompletionForTesting(failure)
+        try #require(await waitUntil(timeout: .seconds(2)) { store.settings.lastErrorMessage != nil })
+        #expect(store.settings.effectiveCyberAccessProgram == nil)
+        await enqueueSignedInModelCatalog(transport)
+        store.requestModelCatalogRefresh()
+        try #require(await waitUntil(timeout: .seconds(2)) {
+            store.settings.effectiveCyberAccessProgram == .daybreakBlue
+        })
+        #expect(store.settings.lastErrorMessage == nil)
         await store.stop()
     }
 
@@ -1556,6 +1719,8 @@ struct CodexReviewHostTests {
             AppServerAPI.Account.Read.Response(account: .apiKey),
             for: "account/read"
         )
+        await enqueueSignedInModelCatalog(transport)
+        await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": homeURL.path],
             webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
@@ -1566,6 +1731,9 @@ struct CodexReviewHostTests {
         await store.start(forceRestartIfNeeded: true)
         await store.signIn(apiKey: try CodexReviewAPIKey(validating: sentinel))
 
+        try #require(await waitUntil(timeout: .seconds(2)) {
+            store.settings.effectiveModelItem?.daybreakProgram == .daybreakBlue
+        })
         let account = try #require(store.auth.selectedAccount)
         #expect(account.accountKey == "api-key")
         #expect(account.kind == .apiKey)
@@ -2719,6 +2887,7 @@ struct CodexReviewHostTests {
             for: "account/rateLimits/read"
         )
         let sessions = FakeWebAuthenticationSessions()
+        await enqueueSignedInModelCatalog(transport)
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": try temporaryHome().path],
             nativeAuthenticationConfiguration: .init(
@@ -2766,11 +2935,16 @@ struct CodexReviewHostTests {
         }
 
         #expect(session.isCancelled)
-        #expect(await transport.recordedRequests().map(\.method) == [
+        try #require(await waitUntil(timeout: .seconds(2)) {
+            store.settings.effectiveModelItem?.daybreakProgram == .daybreakBlue
+        })
+        let methods = await transport.recordedRequests().map(\.method)
+        #expect(methods.filter { $0 == "config/read" || $0 == "model/list" } == [
+            "config/read", "model/list", "config/read", "model/list",
+        ])
+        #expect(methods.filter { $0 != "config/read" && $0 != "model/list" } == [
             "initialize",
             "account/read",
-            "config/read",
-            "model/list",
             "account/login/start",
             "account/read",
             "account/read",
@@ -4692,6 +4866,7 @@ struct CodexReviewHostTests {
             for: "account/rateLimits/read"
         )
         let sessions = FakeWebAuthenticationSessions()
+        await enqueueSignedInModelCatalog(transport)
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": homeURL.path],
             nativeAuthenticationConfiguration: .init(
@@ -4725,11 +4900,16 @@ struct CodexReviewHostTests {
             "new@example.com",
             "existing@example.com",
         ])
-        #expect(await transport.recordedRequests().map(\.method) == [
+        try #require(await waitUntil(timeout: .seconds(2)) {
+            store.settings.effectiveModelItem?.daybreakProgram == .daybreakBlue
+        })
+        let methods = await transport.recordedRequests().map(\.method)
+        #expect(methods.filter { $0 == "config/read" || $0 == "model/list" } == [
+            "config/read", "model/list", "config/read", "model/list",
+        ])
+        #expect(methods.filter { $0 != "config/read" && $0 != "model/list" } == [
             "initialize",
             "account/read",
-            "config/read",
-            "model/list",
             "account/login/start",
             "account/login/complete",
             "account/read",
@@ -6839,7 +7019,8 @@ private final class FakeWebAuthenticationSession: CodexReviewNativeAuthenticatio
 private func enqueueRuntimeStartResponses(
     _ transport: FakeJSONRPCTransport,
     accountEmail: String? = nil,
-    config: AppServerAPI.Config.Snapshot = .init(model: "gpt-5")
+    config: AppServerAPI.Config.Snapshot = .init(model: "gpt-5"),
+    models: [CodexReviewSettings.ModelCatalogItem] = []
 ) async throws {
     try await transport.enqueue(
         AppServerAPI.Initialize.Response(codexHome: "/tmp/codex"),
@@ -6866,7 +7047,18 @@ private func enqueueRuntimeStartResponses(
         AppServerAPI.Config.Read.Response(config: config),
         for: "config/read"
     )
-    try await transport.enqueue(AppServerAPI.Model.List.Response(data: []), for: "model/list")
+    try await transport.enqueue(AppServerAPI.Model.List.Response(data: models), for: "model/list")
+}
+
+private func enqueueSignedInModelCatalog(_ transport: FakeJSONRPCTransport, program: String = "daybreakBlue") async {
+    await transport.enqueueRawResponse(Data(#"{"config":{"review_model":"gpt-5","daybreak":true}}"#.utf8), for: "config/read")
+    await transport.enqueueRawResponse(Data("""
+    {"data": [{
+        "id": "gpt-5", "model": "gpt-5", "displayName": "GPT-5", "hidden": false,
+        "supportedReasoningEfforts": [],
+        "availableAccessPrograms": {"cyber": ["standard", "\(program)"], "daybreakAvailability": "available"}
+    }]}
+    """.utf8), for: "model/list")
 }
 
 private func makeLiveRouteReviewStartRequest(

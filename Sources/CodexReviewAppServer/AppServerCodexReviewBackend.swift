@@ -357,11 +357,14 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         )
     }
 
-    package func readSettings() async throws -> CodexReviewSettings.Snapshot {
+    package func readSettings(
+        for accountKind: CodexReviewBackendModel.Account.Kind? = nil
+    ) async throws -> CodexReviewSettings.Snapshot {
         _ = try await client.initialize()
         let response = try await client.send(AppServerAPI.Config.Read.Request())
         var models = try await readModelCatalog()
-        if models.contains(where: { !$0.serviceTiers.isEmpty }) {
+        let needsProgramRequirements = accountKind == .apiKey && models.contains { !$0.supportedCyberAccessPrograms.isEmpty }
+        if needsProgramRequirements || models.contains(where: { !$0.serviceTiers.isEmpty }) {
             let limits: AppServerAPI.Config.RequirementsRequest.Response?
             do {
                 limits = try await client.send(AppServerAPI.Config.RequirementsRequest())
@@ -369,11 +372,19 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
                 limits = nil
             }
             let independent = limits?.supportsIndependentSpeedModes == true
+            let requiredFeatures = limits?.requirements?.featureRequirements
+            let allowsPrograms = accountKind != .apiKey || (
+                response.config.features?.apiKeyCyberAccessPrograms != false
+                    && requiredFeatures?.apiKeyCyberAccessPrograms != false
+            )
             func allows(_ tier: String) -> Bool {
                 response.config.features?.allows(tier, independent: independent) != false
-                    && limits?.requirements?.featureRequirements?.allows(tier, independent: independent) != false
+                    && requiredFeatures?.allows(tier, independent: independent) != false
             }
             for index in models.indices {
+                if !allowsPrograms {
+                    models[index].supportedCyberAccessPrograms.removeAll()
+                }
                 for option in models[index].serviceTiers.indices {
                     let id = models[index].serviceTiers[option].id
                     models[index].serviceTiers[option].isAvailable = allows(id.rawValue)
@@ -385,6 +396,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             fallbackModel: response.config.model?.nilIfEmpty ?? models.first(where: \.isDefault)?.model,
             reasoningEffort: response.config.modelReasoningEffort.flatMap(CodexReviewSettings.ReasoningEffort.init(rawValue:)),
             serviceTier: response.config.serviceTier.map(CodexReviewSettings.ServiceTier.init(rawValue:)),
+            daybreak: response.config.daybreak,
             models: models
         )
     }
@@ -613,7 +625,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             AppServerAPI.Turn.Start.Request(params: .init(
                 threadID: threadID,
                 input: invocation.input,
-                cwd: request.request.cwd
+                cwd: request.request.cwd,
+                cyberAccessProgram: request.cyberAccessProgram
             )),
             overloadRetryAdmission: { event in
                 switch event {
@@ -737,6 +750,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         .init(
             cwd: request.request.cwd,
             model: request.model,
+            daybreakEnabled: request.cyberAccessProgram?.isDaybreak,
             ephemeral: false,
             approvalPolicy: "never",
             permissions: permissions,
@@ -749,6 +763,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         .init(
             cwd: request.request.cwd,
             model: request.model,
+            daybreakEnabled: request.cyberAccessProgram?.isDaybreak,
             ephemeral: false,
             approvalPolicy: "never",
             sandbox: "danger-full-access",
@@ -3281,6 +3296,8 @@ private extension AppServerAPI.Config.Edit {
             self.init(keyPath: "model_reasoning_effort", value: effort.map { .string($0.rawValue) } ?? .null)
         case .serviceTier(let tier):
             self.init(keyPath: "service_tier", value: tier.map { .string($0.isFast ? "fast" : $0.rawValue) } ?? .null)
+        case .daybreak(let enabled):
+            self.init(keyPath: "daybreak", value: enabled.map(AppServerAPI.Config.Value.bool) ?? .null)
         }
     }
 }

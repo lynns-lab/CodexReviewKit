@@ -160,6 +160,31 @@ struct StatusView: View {
         )
     }
 
+    private var daybreakSelection: Binding<Bool?> {
+        Binding(
+            get: { settings.effectiveCyberAccessProgram?.isDaybreak },
+            set: { enabled in
+                Task { @MainActor in
+                    await store.updateSettingsDaybreak(enabled)
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    var daybreakPicker: some View {
+        if let model = settings.effectiveModelItem, let program = model.daybreakProgram {
+            Picker("Daybreak", selection: daybreakSelection) {
+                Text("Automatic").tag(Bool?.none)
+                if model.supportedCyberAccessPrograms.contains(.standard) {
+                    Text("Standard").tag(false)
+                }
+                Text(program == .daybreakBlue ? "Daybreak Blue" : "Daybreak Red").tag(true)
+            }
+            .pickerStyle(.inline)
+        }
+    }
+
     private var reasoningSelection: Binding<CodexReviewSettings.ReasoningEffort?> {
         Binding(
             get: { settings.selectedReasoningEffort },
@@ -268,6 +293,8 @@ struct StatusView: View {
                         }
                     }
                     .pickerStyle(.inline)
+
+                    daybreakPicker
                 }label:{
                     LabeledContent{
                         if settings.selectedServiceTier?.isFast == true, settings.availableServiceTiers.contains(where: \.id.isFast) {
@@ -284,6 +311,14 @@ struct StatusView: View {
                     || settings.isLoading
                     || settings.displayedModels.isEmpty
             )
+            if store.serverState == .running, let message = settings.lastErrorMessage {
+                Button("Reload Review Settings", systemImage: "exclamationmark.triangle") {
+                    store.requestModelCatalogRefresh()
+                }
+                .disabled(settings.isLoading)
+                .help(message)
+                .accessibilityValue(message)
+            }
             if let historyStatus {
                 Label(historyStatus.title, systemImage: "externaldrive.badge.exclamationmark")
                     .font(.caption)

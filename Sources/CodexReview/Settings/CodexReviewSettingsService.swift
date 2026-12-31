@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 package protocol CodexReviewSettingsBackend: AnyObject {
-    var initialSettingsSnapshot: CodexReviewSettings.Snapshot { get }
+    var currentSettingsSnapshot: CodexReviewSettings.Snapshot { get }
 
     func refreshSettings() async throws -> CodexReviewSettings.Snapshot
 
@@ -14,7 +14,7 @@ package final class CodexReviewSettingsSubmissionReceipt {
     private var isCompleted = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    fileprivate init() {}
+    init() {}
 
     package func waitUntilCompleted() async {
         if isCompleted {
@@ -29,7 +29,7 @@ package final class CodexReviewSettingsSubmissionReceipt {
         }
     }
 
-    fileprivate func complete() {
+    func complete() {
         precondition(
             isCompleted == false,
             "CodexReviewSettingsService must complete each submission receipt exactly once."
@@ -74,6 +74,7 @@ package final class CodexReviewSettingsService {
         case model(String?)
         case reasoningEffort(CodexReviewSettings.ReasoningEffort?)
         case serviceTier(CodexReviewSettings.ServiceTier?)
+        case daybreak(Bool?)
 
         var isRefresh: Bool {
             if case .refresh = self { true } else { false }
@@ -251,7 +252,8 @@ package final class CodexReviewSettingsService {
         lastPersistedSelection = .init(
             model: initialSnapshot.model,
             reasoningEffort: initialSnapshot.reasoningEffort,
-            serviceTier: initialSnapshot.serviceTier
+            serviceTier: initialSnapshot.serviceTier,
+            daybreak: initialSnapshot.daybreak
         )
     }
 
@@ -433,12 +435,7 @@ package final class CodexReviewSettingsService {
                 throw RuntimeCutoverError.settingsStoreUnavailable
             }
 
-            settingsStore.apply(snapshot: snapshot)
-            lastPersistedSelection = settingsStore.currentSelection()
-            replayQueuedSelectionIntents(
-                for: token.targetEpoch,
-                settingsStore: settingsStore
-            )
+            applyPersistedSnapshot(snapshot, to: settingsStore)
             settingsStore.finishLoading(errorMessage: nil)
 
             while true {
@@ -582,6 +579,10 @@ package final class CodexReviewSettingsService {
         await submit(.serviceTier(serviceTier))
     }
 
+    package func submitDaybreak(_ enabled: Bool?) async -> CodexReviewSettingsSubmissionReceipt {
+        await submit(.daybreak(enabled))
+    }
+
     private func submit(_ intent: SettingsIntent) async -> CodexReviewSettingsSubmissionReceipt {
         let receipt = CodexReviewSettingsSubmissionReceipt()
         guard let settingsStore else {
@@ -591,7 +592,12 @@ package final class CodexReviewSettingsService {
 
         let epoch = cutoverPhase.admissionEpoch
         if intent.isRefresh == false {
-            applySelectionIntent(intent, to: settingsStore)
+            let selection = composedSelection(
+                from: [intent],
+                baseline: settingsStore.currentSelection(),
+                settingsStore: settingsStore
+            )
+            settingsStore.applyNormalizedSelection(selection, catalog: settingsStore.models)
         }
         queuedIntents.append(.init(
             epoch: epoch,
@@ -654,7 +660,9 @@ package final class CodexReviewSettingsService {
                 return nil
             }
             retainedSelectionIntents.append(contentsOf: selectionIntents)
-            if let error = await persistSelectionIntents(retainedSelectionIntents) {
+            // Only a runtime cutover needs to replay earlier overrides against a later model.
+            let edits = retainingFailedIntents ? retainedSelectionIntents : selectionIntents
+            if let error = await persistSelectionIntents(edits) {
                 if retainingFailedIntents {
                     queuedIntents.insert(contentsOf: retainedSelectionIntents, at: 0)
                     return error
@@ -681,8 +689,7 @@ package final class CodexReviewSettingsService {
         settingsStore.beginLoading()
         do {
             let snapshot = try await backend.refreshSettings()
-            settingsStore.apply(snapshot: snapshot)
-            lastPersistedSelection = settingsStore.currentSelection()
+            applyPersistedSnapshot(snapshot, to: settingsStore)
             settingsStore.finishLoading(errorMessage: nil)
             return nil
         } catch {
@@ -698,7 +705,8 @@ package final class CodexReviewSettingsService {
 
         let previous = lastPersistedSelection
         let candidate = composedSelection(
-            from: intents,
+            from: intents.map(\.intent),
+            revalidate: intents.contains(where: \.requiresCatalogRevalidation),
             baseline: previous,
             settingsStore: settingsStore
         )
@@ -713,65 +721,31 @@ package final class CodexReviewSettingsService {
         if previous.serviceTier != candidate.serviceTier {
             edits.append(.serviceTier(candidate.serviceTier))
         }
+        if previous.daybreak != candidate.daybreak {
+            edits.append(.daybreak(candidate.daybreak))
+        }
 
         // A model change and its dependent overrides must reach Codex in one write.
         let batches = previous.model != candidate.model ? [edits] : edits.map { [$0] }
-        var persisted = settingsStore.snapshot(selection: previous)
-        for batch in batches {
-            settingsStore.beginLoading()
-            do {
+        guard !batches.isEmpty else { return nil }
+        var failure: (any Error)?
+        settingsStore.beginLoading()
+        do {
+            for batch in batches {
                 try await backend.updateSettings(batch)
-                persisted.apply(batch)
-                lastPersistedSelection = .init(
-                    model: persisted.model,
-                    reasoningEffort: persisted.reasoningEffort,
-                    serviceTier: persisted.serviceTier
-                )
-                settingsStore.finishLoading(errorMessage: nil)
-            } catch {
-                settingsStore.apply(snapshot: persisted)
-                settingsStore.finishLoading(errorMessage: error.localizedDescription)
-                return error
             }
+        } catch {
+            failure = error
         }
-        return nil
+        applyPersistedSnapshot(backend.currentSettingsSnapshot, to: settingsStore)
+        settingsStore.finishLoading(errorMessage: failure?.localizedDescription)
+        return failure
     }
 
-    private func applySelectionIntent(
-        _ intent: SettingsIntent,
-        to settingsStore: SettingsStore
-    ) {
-        let current = settingsStore.currentSelection()
-        let normalized: SettingsStore.Selection
-        switch intent {
-        case .refresh:
-            return
-        case .model(let model):
-            normalized = settingsStore.normalizeSelection(
-                model: model,
-                reasoningEffort: current.reasoningEffort,
-                serviceTier: current.serviceTier,
-                catalog: settingsStore.models,
-                clearIncompatibleOverrides: true
-            )
-        case .reasoningEffort(let reasoningEffort):
-            normalized = settingsStore.normalizeSelection(
-                model: current.model,
-                reasoningEffort: reasoningEffort,
-                serviceTier: current.serviceTier,
-                catalog: settingsStore.models,
-                clearIncompatibleOverrides: false
-            )
-        case .serviceTier(let serviceTier):
-            normalized = settingsStore.normalizeSelection(
-                model: current.model,
-                reasoningEffort: current.reasoningEffort,
-                serviceTier: serviceTier,
-                catalog: settingsStore.models,
-                clearIncompatibleOverrides: false
-            )
-        }
-        settingsStore.applyNormalizedSelection(normalized, catalog: settingsStore.models)
+    private func applyPersistedSnapshot(_ snapshot: CodexReviewSettings.Snapshot, to settingsStore: SettingsStore) {
+        settingsStore.apply(snapshot: snapshot)
+        lastPersistedSelection = settingsStore.currentSelection()
+        replayQueuedSelectionIntents(for: cutoverPhase.admissionEpoch, settingsStore: settingsStore)
     }
 
     private func replayQueuedSelectionIntents(
@@ -785,7 +759,8 @@ package final class CodexReviewSettingsService {
             return
         }
         let selection = composedSelection(
-            from: intents,
+            from: intents.map(\.intent),
+            revalidate: intents.contains(where: \.requiresCatalogRevalidation),
             baseline: lastPersistedSelection,
             settingsStore: settingsStore
         )
@@ -793,38 +768,33 @@ package final class CodexReviewSettingsService {
     }
 
     private func composedSelection(
-        from intents: [QueuedIntent],
+        from intents: [SettingsIntent],
+        revalidate: Bool = false,
         baseline: SettingsStore.Selection,
         settingsStore: SettingsStore
     ) -> SettingsStore.Selection {
-        var model = baseline.model
-        var reasoningEffort = baseline.reasoningEffort
-        var serviceTier = baseline.serviceTier
-        var hasModelIntent = false
-        var requiresCatalogRevalidation = false
-
-        for queuedIntent in intents {
-            requiresCatalogRevalidation = requiresCatalogRevalidation
-                || queuedIntent.requiresCatalogRevalidation
-            switch queuedIntent.intent {
+        var selection = baseline
+        var clearIncompatibleOverrides = revalidate
+        for intent in intents {
+            switch intent {
             case .refresh:
                 break
             case .model(let value):
-                model = value
-                hasModelIntent = true
+                selection.model = value
+                clearIncompatibleOverrides = true
             case .reasoningEffort(let value):
-                reasoningEffort = value
+                selection.reasoningEffort = value
             case .serviceTier(let value):
-                serviceTier = value
+                selection.serviceTier = value
+            case .daybreak(let value):
+                selection.daybreak = value
             }
         }
 
         return settingsStore.normalizeSelection(
-            model: model,
-            reasoningEffort: reasoningEffort,
-            serviceTier: serviceTier,
+            selection,
             catalog: settingsStore.models,
-            clearIncompatibleOverrides: hasModelIntent || requiresCatalogRevalidation
+            clearIncompatibleOverrides: clearIncompatibleOverrides
         )
     }
 

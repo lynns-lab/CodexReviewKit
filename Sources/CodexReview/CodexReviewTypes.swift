@@ -133,21 +133,20 @@ struct Start: Equatable, Sendable {
     package var sessionID: String
     package var request: CodexReviewAPI.Start.Request
     package var model: String?
-
-    package init(jobID: String, sessionID: String, request: CodexReviewAPI.Start.Request) {
-        self.init(jobID: jobID, sessionID: sessionID, request: request, model: nil)
-    }
+    package var cyberAccessProgram: CodexReviewSettings.CyberAccessProgram?
 
     package init(
         jobID: String,
         sessionID: String,
         request: CodexReviewAPI.Start.Request,
-        model: String?
+        model: String? = nil,
+        cyberAccessProgram: CodexReviewSettings.CyberAccessProgram? = nil
     ) {
         self.jobID = jobID
         self.sessionID = sessionID
         self.request = request
         self.model = model
+        self.cyberAccessProgram = cyberAccessProgram
     }
 }
 }

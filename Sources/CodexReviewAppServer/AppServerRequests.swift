@@ -148,6 +148,7 @@ package extension AppServerAPI.Thread.Start {
 struct Params: Codable, Equatable, Sendable {
     package var cwd: String
     package var model: String?
+    package var daybreakEnabled: Bool?
     package var ephemeral: Bool?
     package var approvalPolicy: String?
     package var sandbox: String?
@@ -159,6 +160,7 @@ struct Params: Codable, Equatable, Sendable {
     package init(
         cwd: String,
         model: String? = nil,
+        daybreakEnabled: Bool? = nil,
         ephemeral: Bool? = nil,
         approvalPolicy: String? = nil,
         sandbox: String? = nil,
@@ -168,6 +170,7 @@ struct Params: Codable, Equatable, Sendable {
     ) {
         self.cwd = cwd
         self.model = model
+        self.daybreakEnabled = daybreakEnabled
         self.ephemeral = ephemeral
         self.approvalPolicy = approvalPolicy
         self.sandbox = sandbox
@@ -403,27 +406,29 @@ struct Params: Codable, Equatable, Sendable {
     package var threadID: String
     package var input: [AppServerAPI.Turn.Start.UserInput]
     package var cwd: String
+    package var cyberAccessProgram: CodexReviewSettings.CyberAccessProgram?
 
     enum CodingKeys: String, CodingKey {
         case threadID = "threadId"
         case input
         case cwd
+        case cyberAccessProgram
     }
 
     package init(threadID: String, prompt: String, cwd: String) {
-        self.threadID = threadID
-        self.input = [.text(prompt)]
-        self.cwd = cwd
+        self.init(threadID: threadID, input: [.text(prompt)], cwd: cwd)
     }
 
     package init(
         threadID: String,
         input: [AppServerAPI.Turn.Start.UserInput],
-        cwd: String
+        cwd: String,
+        cyberAccessProgram: CodexReviewSettings.CyberAccessProgram? = nil
     ) {
         self.threadID = threadID
         self.input = input
         self.cwd = cwd
+        self.cyberAccessProgram = cyberAccessProgram
     }
 }
 }
@@ -679,16 +684,19 @@ struct Snapshot: Codable, Equatable, Sendable {
     package var reviewModel: String?
     package var modelReasoningEffort: String?
     package var serviceTier: String?
+    package var daybreak: Bool?
 
-    package var features: SpeedFeatures?
+    package var features: Features?
 
-    package struct SpeedFeatures: Codable, Equatable, Sendable {
+    package struct Features: Codable, Equatable, Sendable {
         package var fastMode: Bool?
         package var ultrafastMode: Bool?
+        package var apiKeyCyberAccessPrograms: Bool?
 
         enum CodingKeys: String, CodingKey {
             case fastMode = "fast_mode"
             case ultrafastMode = "ultrafast_mode"
+            case apiKeyCyberAccessPrograms = "api_key_cyber_access_programs"
         }
 
         func allows(_ tier: String, independent: Bool) -> Bool {
@@ -706,6 +714,7 @@ struct Snapshot: Codable, Equatable, Sendable {
         case reviewModel = "review_model"
         case modelReasoningEffort = "model_reasoning_effort"
         case serviceTier = "service_tier"
+        case daybreak
     }
 
     package init(
@@ -713,12 +722,14 @@ struct Snapshot: Codable, Equatable, Sendable {
         reviewModel: String? = nil,
         modelReasoningEffort: String? = nil,
         serviceTier: String? = nil,
-        features: SpeedFeatures? = nil
+        daybreak: Bool? = nil,
+        features: Features? = nil
     ) {
         self.model = model
         self.reviewModel = reviewModel
         self.modelReasoningEffort = modelReasoningEffort
         self.serviceTier = serviceTier
+        self.daybreak = daybreak
         self.features = features
     }
 }
@@ -732,7 +743,7 @@ extension AppServerAPI.Config {
 
         struct Response: Decodable {
             struct Requirements: Decodable {
-                let featureRequirements: Snapshot.SpeedFeatures?
+                let featureRequirements: Snapshot.Features?
             }
 
             let requirements: Requirements?
@@ -757,15 +768,17 @@ struct Request: AppServerAPI.Request {
 package extension AppServerAPI.Config {
 enum Value: Encodable, Equatable, Sendable {
     case string(String)
+    case bool(Bool)
     case null
 
     package func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
         switch self {
         case .string(let value):
-            var container = encoder.singleValueContainer()
+            try container.encode(value)
+        case .bool(let value):
             try container.encode(value)
         case .null:
-            var container = encoder.singleValueContainer()
             try container.encodeNil()
         }
     }

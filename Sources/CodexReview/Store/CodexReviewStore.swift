@@ -165,6 +165,7 @@ public final class CodexReviewStore {
     @ObservationIgnored package var queuedReviewStarts: [String: QueuedReviewStart] = [:]
     @ObservationIgnored package var reviewStartsAreSuspended = false
     @ObservationIgnored package var queuedReviewDispatchTask: Task<Void, Never>?
+    @ObservationIgnored package private(set) var modelCatalogRefresh: CodexReviewSettingsSubmissionReceipt?
 
     @ObservationIgnored package var runtimeStopDetachedReviewWorkerTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored package var reviewTerminalWaiters: [String: [ReviewTerminalWaiter]] = [:]
@@ -1780,6 +1781,40 @@ public final class CodexReviewStore {
         }
     }
 
+    package func requestModelCatalogRefresh() {
+        let refresh = beginModelCatalogRefresh()
+        settings.invalidateModelCatalog()
+        guard startRegisteredStoreWork(
+            kind: .settingsMutation("refresh"),
+            cancelledBeforeEntry: .runFinalizer { store in store.finishModelCatalogRefresh(refresh) },
+            operation: { store in
+                defer { store.finishModelCatalogRefresh(refresh) }
+                // Replacement loads its own catalog. A deferred refresh could wait for a failed restart.
+                guard store.modelCatalogRefresh === refresh, store.settingsService.runtimeCutoverStatus == .active else {
+                    return
+                }
+                let receipt = await store.settingsService.submitRefresh()
+                await receipt.waitUntilCompleted()
+            }
+        ) != nil else {
+            finishModelCatalogRefresh(refresh)
+            return
+        }
+    }
+
+    package func beginModelCatalogRefresh() -> CodexReviewSettingsSubmissionReceipt {
+        let refresh = CodexReviewSettingsSubmissionReceipt()
+        modelCatalogRefresh = refresh
+        return refresh
+    }
+
+    package func finishModelCatalogRefresh(_ refresh: CodexReviewSettingsSubmissionReceipt) {
+        refresh.complete()
+        guard modelCatalogRefresh === refresh else { return }
+        modelCatalogRefresh = nil
+        scheduleQueuedReviewStarts()
+    }
+
     package func updateSettingsModel(_ model: String) async {
         await performRegisteredSettingsSubmission(
             kind: .settingsMutation("update-model")
@@ -1817,6 +1852,14 @@ public final class CodexReviewStore {
             kind: .settingsMutation("update-service-tier")
         ) { @MainActor store in
             await store.settingsService.submitServiceTier(serviceTier)
+        }
+    }
+
+    package func updateSettingsDaybreak(_ enabled: Bool?) async {
+        await performRegisteredSettingsSubmission(
+            kind: .settingsMutation("update-daybreak")
+        ) { @MainActor store in
+            await store.settingsService.submitDaybreak(enabled)
         }
     }
 

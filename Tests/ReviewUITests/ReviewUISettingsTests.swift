@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @_spi(Testing) @testable import CodexReview
 @_spi(PreviewSupport) @testable import ReviewUI
@@ -85,6 +86,42 @@ struct ReviewUISettingsTests {
         #expect(store.settings.selectedReasoningEffort == nil)
         #expect(store.settings.selectedServiceTier == nil)
         #expect(store.settings.effectiveReasoningEffort == .medium)
+    }
+
+    @Test func daybreakAndTierChoicesFollowTheEffectiveModel() async throws {
+        let backend = BlockingSettingsBackend(snapshot: makeSettingsSnapshot(
+            model: nil, fallbackModel: "gpt-5.4", serviceTier: nil
+        ))
+        let store = CodexReviewStore.makeTestingStore(backend: backend)
+        let settings = store.settings
+        let status = StatusView(store: store)
+        let menu = NSHostingMenu(rootView: status.daybreakPicker)
+        #expect(settings.effectiveCyberAccessProgram == nil)
+        let blue = try #require(menu.items.first { $0.title == "Daybreak Blue" })
+        #expect(menu.items.contains { $0.title == "Standard" })
+        #expect(settings.availableServiceTiers.map(\.id) == [.fast])
+
+        let action = try #require(blue.action)
+        try #require(NSApplication.shared.sendAction(action, to: blue.target, from: blue))
+        try await waitForCondition { settings.effectiveCyberAccessProgram == .daybreakBlue }
+        await store.updateSettingsModel("gpt-5.4-mini")
+        #expect(NSHostingMenu(rootView: status.daybreakPicker).items.isEmpty)
+        #expect(settings.effectiveCyberAccessProgram == nil)
+        #expect(settings.availableServiceTiers.isEmpty)
+
+        await store.updateSettingsModel("gpt-5.3-codex")
+        #expect(settings.effectiveCyberAccessProgram == .daybreakRed)
+        let redMenu = NSHostingMenu(rootView: status.daybreakPicker)
+        #expect(redMenu.items.contains { $0.title == "Daybreak Red" && $0.state == .on })
+        #expect(settings.availableServiceTiers.map(\.id) == [.fast, .flex])
+        await store.clearSettingsModelOverride()
+        #expect(settings.effectiveCyberAccessProgram == .daybreakBlue)
+        await store.updateSettingsDaybreak(false)
+        await store.refreshSettings()
+        #expect(settings.effectiveCyberAccessProgram == .standard)
+        await store.updateSettingsDaybreak(nil)
+        #expect(settings.effectiveCyberAccessProgram == nil)
+        #expect(backend.daybreakUpdateCalls == [true, false, nil])
     }
 
     @Test func settingsStoreKeepsCurrentHiddenModelVisible() {

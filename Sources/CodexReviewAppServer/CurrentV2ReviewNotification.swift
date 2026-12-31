@@ -754,6 +754,7 @@ enum CurrentV2ReviewNotificationDecoder {
 
     private static let standaloneMethods: Set<String> = [
         "command/exec/outputDelta",
+        "model/list/changed",
         "process/outputDelta",
     ]
 

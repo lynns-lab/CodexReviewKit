@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @_spi(Testing) @testable import CodexReview
+@_spi(ApplicationHostSupport) import CodexReview
 import CodexReviewTesting
 @Suite("settings runtime cutover", .serialized)
 @MainActor
@@ -22,6 +23,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         try await waitForCutoverStatus(.draining, service: store.settingsService)
 
         await store.updateSettingsModel("after-cutover")
+        await store.updateSettingsDaybreak(true)
         await store.refreshSettings()
         #expect(await backend.recordedCommands().filter(\.isSettingsWrite).count == 1)
         #expect(await backend.recordedCommands().filter(\.isSettingsRead).isEmpty)
@@ -30,6 +32,8 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         let token = try await cutover.value
         await admittedWrite.value
         #expect(await backend.settingsSnapshot().model == "before-cutover")
+        #expect(store.settings.selectedModel == "after-cutover")
+        #expect(store.settings.selectedDaybreak == true)
 
         try await store.settingsService.commitRuntimeSnapshot(
             token: token,
@@ -40,6 +44,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         #expect(commands.filter(\.isSettingsWrite).count == 2)
         #expect(commands.filter(\.isSettingsRead).count == 1)
         #expect(await backend.settingsSnapshot().model == "after-cutover")
+        #expect(await backend.settingsSnapshot().daybreak == true)
         #expect(store.settings.selectedModel == "after-cutover")
         #expect(store.settings.lastErrorMessage == nil)
     }
@@ -106,6 +111,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         }
         try await waitForCutoverStatus(.draining, service: store.settingsService)
 
+        store.requestModelCatalogRefresh()
         await updateGate.open()
         let token = try await cutover.value
         await admittedWrite.value
@@ -115,6 +121,8 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         #expect(store.settings.isLoading == false)
         #expect(store.settings.lastErrorMessage == nil)
         #expect(await backend.settingsSnapshot().model == "before-cutover")
+        await store.shutdown()
+        #expect(store.modelCatalogRefresh == nil)
     }
 
     @Test func intentionalCancellationPreservesAnUnrelatedSettingsError() async throws {

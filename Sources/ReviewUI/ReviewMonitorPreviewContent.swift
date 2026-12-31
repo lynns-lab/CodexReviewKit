@@ -581,7 +581,8 @@ public enum ReviewMonitorPreviewContent {
                     .init(reasoningEffort: .high, description: "More deliberation."),
                 ],
                 defaultReasoningEffort: .medium,
-                supportedServiceTiers: [.fast]
+                supportedServiceTiers: [.fast],
+                supportedCyberAccessPrograms: [.standard, .daybreakBlue]
             ),
             .init(
                 id: "gpt-5.4-mini",
@@ -606,7 +607,8 @@ public enum ReviewMonitorPreviewContent {
                     .init(reasoningEffort: .medium, description: "Balanced default."),
                 ],
                 defaultReasoningEffort: .medium,
-                supportedServiceTiers: [.fast, .flex]
+                supportedServiceTiers: [.fast, .flex],
+                supportedCyberAccessPrograms: [.standard, .daybreakRed]
             ),
         ]
     }

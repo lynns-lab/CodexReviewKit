@@ -109,6 +109,38 @@ struct CodexReviewStoreHistoryTests {
         #expect(await history.terminalRecords().map(\.id) == [result.jobID])
     }
 
+    @Test func executionStartUsesEligibilityRefreshedWhileSavingHistory() async throws {
+        let entered = AsyncGate()
+        let release = AsyncGate()
+        let history = ReviewHistoryPersistenceProbe(executionWriteEntered: entered, executionWriteRelease: release)
+        var model = CodexReviewSettings.ModelCatalogItem(
+            id: "model", model: "model", displayName: "Model", hidden: false,
+            supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: [],
+            supportedCyberAccessPrograms: [.standard, .daybreakBlue]
+        )
+        let backend = FakeCodexReviewBackend(settings: .init(model: model.model, daybreak: true, models: [model]))
+        let store = makeStore(history: history, backend: backend)
+        await store.refreshSettings()
+        let request = Task {
+            try await store.startReview(
+                sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges)
+            )
+        }
+        try await entered.wait(timeout: .seconds(2), operation: "execution start")
+        model.supportedCyberAccessPrograms = [.standard, .daybreakRed]
+        await backend.setSettingsSnapshot(.init(model: model.model, daybreak: false, models: [model]))
+        store.requestModelCatalogRefresh()
+        await release.open()
+        try await backend.waitForStartReview(timeout: .seconds(2))
+        await backend.yield(.completedReview(summary: "Succeeded.", text: "No findings."))
+        _ = try await request.value
+        let commands = await backend.recordedCommands()
+        #expect(commands.contains { command in
+            guard case .startReview(let start) = command else { return false }
+            return start.cyberAccessProgram == .daybreakRed
+        })
+    }
+
     @Test func suspensionDuringAcceptancePersistenceKeepsTheRequestQueued() async throws {
         let entered = AsyncGate()
         let release = AsyncGate()
@@ -2153,6 +2185,8 @@ private actor ReviewHistoryPersistenceProbe: ReviewHistoryPersistence {
     private let loadRelease: AsyncGate?
     private let startedWriteEntered: AsyncGate?
     private let startedWriteRelease: AsyncGate?
+    private let executionWriteEntered: AsyncGate?
+    private let executionWriteRelease: AsyncGate?
     private let terminalWriteEntered: AsyncGate?
     private let terminalWriteRelease: AsyncGate?
     private let orderingWriteEntered: AsyncGate?
@@ -2177,6 +2211,8 @@ private actor ReviewHistoryPersistenceProbe: ReviewHistoryPersistence {
         loadRelease: AsyncGate? = nil,
         startedWriteEntered: AsyncGate? = nil,
         startedWriteRelease: AsyncGate? = nil,
+        executionWriteEntered: AsyncGate? = nil,
+        executionWriteRelease: AsyncGate? = nil,
         terminalWriteEntered: AsyncGate? = nil,
         terminalWriteRelease: AsyncGate? = nil,
         orderingWriteEntered: AsyncGate? = nil,
@@ -2194,6 +2230,8 @@ private actor ReviewHistoryPersistenceProbe: ReviewHistoryPersistence {
         self.loadRelease = loadRelease
         self.startedWriteEntered = startedWriteEntered
         self.startedWriteRelease = startedWriteRelease
+        self.executionWriteEntered = executionWriteEntered
+        self.executionWriteRelease = executionWriteRelease
         self.terminalWriteEntered = terminalWriteEntered
         self.terminalWriteRelease = terminalWriteRelease
         self.orderingWriteEntered = orderingWriteEntered
@@ -2229,6 +2267,8 @@ private actor ReviewHistoryPersistenceProbe: ReviewHistoryPersistence {
     }
 
     func recordExecutionStarted(id: String, at date: Date) async throws {
+        await executionWriteEntered?.open()
+        await executionWriteRelease?.waitIgnoringCancellation()
         if let executionWriteFailure {
             throw ReviewHistoryPersistenceProbeError(message: executionWriteFailure)
         }
