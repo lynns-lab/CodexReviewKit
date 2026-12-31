@@ -371,6 +371,7 @@ struct Snapshot: Equatable, Sendable {
     package var serviceTier: CodexReviewSettings.ServiceTier?
     package var daybreak: Bool?
     package var models: [CodexReviewSettings.ModelCatalogItem]
+    package var modelCatalogErrorMessage: String?
 
     package init(
         model: String? = nil,

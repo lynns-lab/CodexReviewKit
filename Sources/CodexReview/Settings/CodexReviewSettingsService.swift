@@ -83,6 +83,13 @@ package final class CodexReviewSettingsService {
         var changesModel: Bool {
             if case .model = self { true } else { false }
         }
+
+        var needsModelCatalog: Bool {
+            switch self {
+            case .model, .reasoningEffort(.some), .serviceTier(.some): true
+            case .refresh, .daybreak, .reasoningEffort(nil), .serviceTier(nil): false
+            }
+        }
     }
 
     private struct QueuedIntent {
@@ -442,7 +449,6 @@ package final class CodexReviewSettingsService {
             }
 
             applyPersistedSnapshot(snapshot, to: settingsStore)
-            settingsStore.finishLoading(errorMessage: nil)
 
             while true {
                 if let error = await drainIntents(
@@ -641,6 +647,7 @@ package final class CodexReviewSettingsService {
         }
 
         var retainedSelectionIntents: [QueuedIntent] = []
+        var revalidate = false
         while cutoverPhase.permitsDispatch(for: epoch) {
             let refreshIntents = takeQueuedRefreshIntents(for: epoch)
             if refreshIntents.isEmpty == false {
@@ -668,7 +675,7 @@ package final class CodexReviewSettingsService {
             retainedSelectionIntents.append(contentsOf: selectionIntents)
             // Keep validating queued options against the new model without replaying saved edits.
             let edits = retainingFailedIntents ? retainedSelectionIntents : selectionIntents
-            let revalidate = retainedSelectionIntents.contains { $0.requiresCatalogRevalidation || $0.intent.changesModel }
+            revalidate = revalidate || selectionIntents.contains { $0.requiresCatalogRevalidation || $0.intent.changesModel }
             if let error = await persistSelectionIntents(edits, revalidate: revalidate) {
                 if retainingFailedIntents {
                     queuedIntents.insert(contentsOf: retainedSelectionIntents, at: 0)
@@ -697,7 +704,6 @@ package final class CodexReviewSettingsService {
         do {
             let snapshot = try await backend.refreshSettings()
             applyPersistedSnapshot(snapshot, to: settingsStore)
-            settingsStore.finishLoading(errorMessage: nil)
             return nil
         } catch {
             settingsStore.finishLoading(errorMessage: error.localizedDescription)
@@ -710,10 +716,15 @@ package final class CodexReviewSettingsService {
             return RuntimeCutoverError.settingsStoreUnavailable
         }
 
+        // A confirmed model write can outlive a failed readback. Resolve dependent
+        // edits against a fresh catalog while still allowing global preferences.
+        let needsRefresh = backend.currentSettingsSnapshot.modelCatalogErrorMessage != nil
+            && intents.contains { $0.intent.needsModelCatalog }
+        var failure = needsRefresh ? await performRefresh() : nil
         let previous = lastPersistedSelection
         let candidate = composedSelection(
-            from: intents.map(\.intent),
-            revalidate: revalidate,
+            from: intents.compactMap { failure != nil && $0.intent.needsModelCatalog ? nil : $0.intent },
+            revalidate: revalidate || needsRefresh,
             baseline: previous,
             settingsStore: settingsStore
         )
@@ -734,8 +745,7 @@ package final class CodexReviewSettingsService {
 
         // A model change and its dependent overrides must reach Codex in one write.
         let batches = previous.model != candidate.model ? [edits] : edits.map { [$0] }
-        guard !batches.isEmpty else { return nil }
-        var failure: (any Error)?
+        guard !batches.isEmpty else { return failure }
         settingsStore.beginLoading()
         do {
             for batch in batches {
@@ -744,15 +754,19 @@ package final class CodexReviewSettingsService {
         } catch {
             failure = error
         }
-        applyPersistedSnapshot(backend.currentSettingsSnapshot, to: settingsStore)
-        settingsStore.finishLoading(errorMessage: failure?.localizedDescription)
+        applyPersistedSnapshot(backend.currentSettingsSnapshot, to: settingsStore, failure: failure)
         return failure
     }
 
-    private func applyPersistedSnapshot(_ snapshot: CodexReviewSettings.Snapshot, to settingsStore: SettingsStore) {
+    private func applyPersistedSnapshot(
+        _ snapshot: CodexReviewSettings.Snapshot,
+        to settingsStore: SettingsStore,
+        failure: (any Error)? = nil
+    ) {
         settingsStore.apply(snapshot: snapshot)
         lastPersistedSelection = settingsStore.currentSelection()
         replayQueuedSelectionIntents(for: cutoverPhase.admissionEpoch, settingsStore: settingsStore)
+        settingsStore.finishLoading(errorMessage: failure?.localizedDescription ?? snapshot.modelCatalogErrorMessage)
     }
 
     private func replayQueuedSelectionIntents(

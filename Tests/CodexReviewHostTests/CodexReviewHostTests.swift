@@ -320,7 +320,8 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test func failedSettingsReadbackKeepsOnlyConfirmedChoices() async throws {
+    @Test(arguments: [false, true])
+    func failedSettingsReadbackKeepsOnlyConfirmedChoices(catalogRecovers: Bool) async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
@@ -344,12 +345,28 @@ struct CodexReviewHostTests {
         #expect(store.settings.lastErrorMessage != nil)
         #expect(store.settings.effectiveCyberAccessProgram == .standard)
 
+        let gate = AsyncGate()
+        await transport.holdNext(method: "config/batchWrite", gate: gate)
         await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
         await transport.enqueueFailure(.responseError(code: -32603, message: "Read failed"), for: "config/read")
-        await store.updateSettingsModel("next")
-        #expect(store.settings.lastErrorMessage != nil)
+        if catalogRecovers {
+            try await transport.enqueue(
+                AppServerAPI.Config.Read.Response(config: .init(reviewModel: "next", daybreak: false)), for: "config/read"
+            )
+            try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+        } else {
+            await transport.enqueueFailure(.responseError(code: -32603, message: "Still unavailable"), for: "config/read")
+        }
+        let modelWrite = Task { await store.updateSettingsModel("next") }
+        await transport.waitForActiveRequests(method: "config/batchWrite")
+        await store.updateSettingsReasoningEffort(.high)
+        await gate.open()
+        await modelWrite.value
+        #expect(await transport.recordedRequests().count { $0.method == "config/batchWrite" } == 2)
+        #expect(store.settings.selectedReasoningEffort == nil)
+        #expect((store.settings.lastErrorMessage == nil) == catalogRecovers)
         #expect(store.settings.selectedModel == "next")
-        #expect(store.settings.effectiveCyberAccessProgram == nil)
+        #expect(store.settings.effectiveCyberAccessProgram == (catalogRecovers ? .standard : nil))
         await store.stop()
     }
 
@@ -541,6 +558,20 @@ struct CodexReviewHostTests {
             #expect(store.settings.effectiveCyberAccessProgram?.rawValue == program)
             #expect(store.settings.lastErrorMessage == nil)
         }
+
+        let writeGate = AsyncGate()
+        await transport.holdNext(method: "config/batchWrite", gate: writeGate)
+        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        let write = Task { await store.updateSettingsDaybreak(false) }
+        await transport.waitForActiveRequests(method: "config/batchWrite")
+        await transport.enqueueFailure(.responseError(code: -32603, message: "Account unavailable"), for: "account/read")
+        let failed = try await transport.emitServerNotification(method: "account/updated", params: EmptyResponse())
+        await store.waitForLiveAuthNotificationCompletionForTesting(failed)
+        await writeGate.open()
+        await write.value
+        #expect(store.settings.selectedDaybreak == false)
+        #expect(store.settings.effectiveCyberAccessProgram == nil)
+        #expect(store.settings.lastErrorMessage?.contains("Account unavailable") == true)
         await store.stop()
     }
 

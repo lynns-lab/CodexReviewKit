@@ -520,11 +520,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             reviewThreadID: thread.threadID,
             model: thread.model ?? request.model
         )
-        let program: CodexReviewSettings.CyberAccessProgram?
         do {
             try await admission.recordPreparedThread(provisionalRun)
-            program = try await cyberAccessProgram(model: provisionalRun.model, daybreak: request.daybreak)
-            try await admission.admitReviewStartDispatch(for: provisionalRun)
         } catch {
             let primaryDescription = error.localizedDescription
             do {
@@ -556,8 +553,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         do {
             review = try await startReviewTurn(
                 threadID: thread.threadID,
-                cwd: request.request.cwd,
-                program: program,
+                request: request,
                 invocation: invocation,
                 provisionalRun: provisionalRun,
                 admission: admission
@@ -629,8 +625,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
 
     private func startReviewTurn(
         threadID: String,
-        cwd: String,
-        program: CodexReviewSettings.CyberAccessProgram?,
+        request: CodexReviewBackendModel.Review.Start,
         invocation: AppServerReviewTurnInvocation,
         provisionalRun: CodexReviewBackendModel.Review.Run,
         admission: ReviewStartAdmission
@@ -639,19 +634,21 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             AppServerAPI.Turn.Start.Request(params: .init(
                 threadID: threadID,
                 input: invocation.input,
-                cwd: cwd,
-                cyberAccessProgram: program
+                cwd: request.request.cwd
             )),
-            overloadRetryAdmission: { event in
-                switch event {
-                case .rejected(let error):
-                    try await admission.recordReviewStartRejectedForRetry(
-                        Self.startRequestFailure(for: error),
-                        for: provisionalRun
-                    )
-                case .willDispatch:
-                    try await admission.admitReviewStartDispatch(for: provisionalRun)
-                }
+            prepareForDispatch: { [self] params in
+                var params = params
+                params.cyberAccessProgram = try await cyberAccessProgram(
+                    model: provisionalRun.model, daybreak: request.daybreak
+                )
+                try await admission.admitReviewStartDispatch(for: provisionalRun)
+                return params
+            },
+            onOverload: { error in
+                try await admission.recordReviewStartRejectedForRetry(
+                    Self.startRequestFailure(for: error),
+                    for: provisionalRun
+                )
             }
         )
     }
@@ -735,22 +732,23 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         _ request: AppServerAPI.Thread.Start.Request,
         admission: ReviewStartAdmission
     ) async throws -> AppServerAPI.Thread.Start.Response {
-        var request = request
-        request.params.daybreakEnabled = try await cyberAccessProgram(
-            model: request.params.model, daybreak: request.params.daybreakEnabled
-        )?.isDaybreak
-        try await admission.admitThreadStartDispatch()
         do {
-            return try await client.sendStartRequest(request, overloadRetryAdmission: { event in
-                switch event {
-                case .rejected(let error):
+            return try await client.sendStartRequest(
+                request,
+                prepareForDispatch: { [self] params in
+                    var params = params
+                    params.daybreakEnabled = try await cyberAccessProgram(
+                        model: params.model, daybreak: params.daybreakEnabled
+                    )?.isDaybreak
+                    try await admission.admitThreadStartDispatch()
+                    return params
+                },
+                onOverload: { error in
                     try await admission.recordThreadStartRejectedForRetry(
                         Self.startRequestFailure(for: error)
                     )
-                case .willDispatch:
-                    try await admission.admitThreadStartDispatch()
                 }
-            })
+            )
         } catch {
             if let protocolFailure = Self.protocolFailure(for: error) {
                 try await admission.recordProtocolTerminal(protocolFailure)
@@ -1115,8 +1113,6 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             model: resumed.model ?? interruptedRun.model ?? request.model
         )
         try await admission.recordPreparedRecoveryRun(provisionalRun)
-        let program = try await cyberAccessProgram(model: provisionalRun.model, daybreak: request.daybreak)
-        try await admission.admitReviewStartDispatch(for: provisionalRun)
 
         let session = AppServerReviewEventSession(
             run: provisionalRun,
@@ -1135,8 +1131,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         do {
             review = try await startReviewTurn(
                 threadID: token.resumeThreadID,
-                cwd: request.request.cwd,
-                program: program,
+                request: request,
                 invocation: invocation,
                 provisionalRun: provisionalRun,
                 admission: admission

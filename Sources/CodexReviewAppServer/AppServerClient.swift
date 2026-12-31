@@ -3,11 +3,6 @@ import OSLog
 
 private let logger = Logger(subsystem: "CodexReviewKit", category: "app-server-client")
 
-package enum AppServerOverloadRetryAdmissionEvent: Sendable {
-    case rejected(JSONRPC.Error)
-    case willDispatch
-}
-
 package struct AppServerStartRequestFailure: LocalizedError, Equatable, Sendable {
     package enum Stage: String, Equatable, Sendable {
         case transport
@@ -125,9 +120,8 @@ package actor AppServerClient {
 
     package func sendStartRequest<Request: AppServerAPI.Request>(
         _ request: Request,
-        overloadRetryAdmission: @escaping @Sendable (
-            AppServerOverloadRetryAdmissionEvent
-        ) async throws -> Void
+        prepareForDispatch: @escaping @Sendable (Request.Params) async throws -> Request.Params,
+        onOverload: @escaping @Sendable (JSONRPC.Error) async throws -> Void
     ) async throws -> Request.Response {
         try await performSend(
             method: Request.method,
@@ -135,7 +129,8 @@ package actor AppServerClient {
             responseType: Request.Response.self,
             scope: request.scope,
             failureKind: .start,
-            overloadRetryAdmission: overloadRetryAdmission
+            prepareForDispatch: prepareForDispatch,
+            onOverload: onOverload
         )
     }
 
@@ -147,8 +142,7 @@ package actor AppServerClient {
             params: request.params,
             responseType: Request.Response.self,
             scope: request.scope,
-            failureKind: .cleanup,
-            overloadRetryAdmission: nil
+            failureKind: .cleanup
         )
     }
 
@@ -163,8 +157,7 @@ package actor AppServerClient {
             params: params,
             responseType: responseType,
             scope: scope,
-            failureKind: .none,
-            overloadRetryAdmission: nil
+            failureKind: .none
         )
     }
 
@@ -174,12 +167,14 @@ package actor AppServerClient {
         responseType: Response.Type,
         scope: AppServerAPI.RequestScope?,
         failureKind: FailureKind,
-        overloadRetryAdmission: (@Sendable (AppServerOverloadRetryAdmissionEvent) async throws -> Void)?
+        prepareForDispatch: (@Sendable (Params) async throws -> Params)? = nil,
+        onOverload: (@Sendable (JSONRPC.Error) async throws -> Void)? = nil
     ) async throws -> Response {
         try await serializer.run(scope: scope) { [transport, encoder, decoder, self] in
-            let encodedParams = try encoder.encode(params)
             var retryAttempt = 0
             while true {
+                let dispatchParams = try await prepareForDispatch?(params) ?? params
+                let encodedParams = try encoder.encode(dispatchParams)
                 let requestID = await self.allocateRequestID()
                 // Request params can contain credentials, including account/login/start API keys.
                 // Keep diagnostics to request identity and method rather than payload values.
@@ -243,15 +238,10 @@ package actor AppServerClient {
                         logger.error("JSON-RPC request \(requestID, privacy: .public) failed for \(method, privacy: .public): \(error.localizedDescription, privacy: .public)")
                         throw error
                     }
-                    if let overloadRetryAdmission {
-                        try await overloadRetryAdmission(.rejected(error))
-                    }
+                    try await onOverload?(error)
                     retryAttempt += 1
                     logger.warning("JSON-RPC request \(requestID, privacy: .public) overloaded for \(method, privacy: .public); retrying in \(String(describing: delay), privacy: .public)")
                     try await retrySleep(delay)
-                    if let overloadRetryAdmission {
-                        try await overloadRetryAdmission(.willDispatch)
-                    }
                 } catch {
                     logger.error("JSON-RPC request \(requestID, privacy: .public) failed for \(method, privacy: .public): \(error.localizedDescription, privacy: .public)")
                     throw error

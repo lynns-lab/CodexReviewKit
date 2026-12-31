@@ -1324,6 +1324,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     private func invalidateModelCatalog(errorMessage: String? = nil) {
         modelCatalogRevision = UUID()
         currentSettingsSnapshot.models.removeAll()
+        currentSettingsSnapshot.modelCatalogErrorMessage = errorMessage
         if let errorMessage {
             attachedStore?.settings.invalidateModelCatalog(errorMessage: errorMessage)
         } else {
@@ -1335,24 +1336,36 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         guard let activeRuntimeHandle, let appServerBackend else {
             return currentSettingsSnapshot
         }
+        let refresh = attachedStore?.beginModelCatalogRefresh()
+        defer {
+            if let refresh { attachedStore?.finishModelCatalogRefresh(refresh) }
+        }
         let revision = modelCatalogRevision
-        let accountKind: CodexReviewBackendModel.Account.Kind?
-        if !acceptsRuntimeRequests {
-            accountKind = activeRuntimeHandle.snapshot.account?.kind
-        } else if case .failed = attachedStore?.auth.phase {
-            accountKind = try await appServerBackend.readAuth()?.kind
-        } else {
-            accountKind = attachedStore?.auth.selectedAccount?.kind
-        }
-        let snapshot = try await appServerBackend.readSettings(for: accountKind)
-        guard revision == modelCatalogRevision else {
-            if let message = attachedStore?.auth.errorMessage {
-                throw CodexReviewAPI.Error.io(message)
+        do {
+            let accountKind: CodexReviewBackendModel.Account.Kind?
+            if !acceptsRuntimeRequests {
+                accountKind = activeRuntimeHandle.snapshot.account?.kind
+            } else if case .failed = attachedStore?.auth.phase {
+                accountKind = try await appServerBackend.readAuth()?.kind
+            } else {
+                accountKind = attachedStore?.auth.selectedAccount?.kind
             }
-            return currentSettingsSnapshot
+            let snapshot = try await appServerBackend.readSettings(for: accountKind)
+            if revision == modelCatalogRevision {
+                currentSettingsSnapshot = snapshot
+            }
+        } catch {
+            if revision == modelCatalogRevision {
+                if currentSettingsSnapshot.models.isEmpty {
+                    currentSettingsSnapshot.modelCatalogErrorMessage = error.localizedDescription
+                }
+                throw error
+            }
         }
-        currentSettingsSnapshot = snapshot
-        return snapshot
+        if let message = currentSettingsSnapshot.modelCatalogErrorMessage {
+            throw CodexReviewAPI.Error.io(message)
+        }
+        return currentSettingsSnapshot
     }
 
     func updateSettings(_ edits: [CodexReviewSettings.Edit]) async throws {
@@ -2631,11 +2644,11 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         preparedAccount: PreparedAuthenticationAccount? = nil
     ) -> CodexAccount? {
         let previousAccountKey = auth.selectedAccount?.accountKey
-        let catalogUnavailable = currentSettingsSnapshot.models.isEmpty && attachedStore?.settings.lastErrorMessage != nil
         defer {
             // Plans and program eligibility can change without changing the account key.
             let activeKey = auth.selectedAccount?.accountKey
-            if previousAccountKey != activeKey || (activeKey != nil && snapshot?.id == activeKey) || catalogUnavailable {
+            if previousAccountKey != activeKey || (activeKey != nil && snapshot?.id == activeKey)
+                || currentSettingsSnapshot.modelCatalogErrorMessage != nil {
                 invalidateModelCatalog()
             }
         }

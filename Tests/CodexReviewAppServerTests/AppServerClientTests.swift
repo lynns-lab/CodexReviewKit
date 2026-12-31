@@ -2295,6 +2295,39 @@ struct AppServerClientTests {
         #expect(methods.contains("thread/delete"))
     }
 
+    @Test @MainActor func overloadRetriesUseTheCurrentModelPrograms() async throws {
+        let transport = FakeJSONRPCTransport()
+        try await enqueueInitialize(transport)
+        await transport.enqueueFailure(.responseError(code: -32001, message: "Overloaded"), for: "thread/start")
+        try await transport.enqueue(AppServerAPI.Thread.Start.Response(threadID: "thread"), for: "thread/start")
+        await transport.enqueueFailure(.responseError(code: -32001, message: "Overloaded"), for: "turn/start")
+        try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn"), for: "turn/start")
+        let settings = SettingsStore(snapshot: .init(model: "model", models: [makeModelCatalogItem(model: "model")]))
+        let client = AppServerClient(transport: transport, retrySleep: { _ in
+            await MainActor.run {
+                var model = makeModelCatalogItem(model: "model")
+                model.supportedCyberAccessPrograms = settings.effectiveModelItem?.daybreakProgram == nil
+                    ? [.daybreakBlue] : [.daybreakRed]
+                settings.loadForTesting(snapshot: .init(model: "model", models: [model]))
+            }
+        })
+        let backend = AppServerCodexReviewBackend(client: client, reviewModel: { _ in settings.effectiveModelItem })
+        _ = try await backend.startReview(.init(
+            jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
+            model: "model", daybreak: true
+        ), admission: ReviewStartAdmission())
+
+        let requests = await transport.recordedRequests()
+        let threads = try requests.filter { $0.method == "thread/start" }.map {
+            try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: $0.params).daybreakEnabled
+        }
+        let turns = try requests.filter { $0.method == "turn/start" }.map {
+            try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: $0.params).cyberAccessProgram
+        }
+        #expect(threads == [nil, true])
+        #expect(turns == [.daybreakBlue, .daybreakRed])
+    }
+
     @Test func backendRechecksThreadStartAdmissionBeforeAnOverloadRetry() async throws {
         let transport = FakeJSONRPCTransport()
         let retryStarted = AsyncGate()
