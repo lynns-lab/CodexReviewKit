@@ -403,10 +403,6 @@ struct Snapshot: Equatable, Sendable {
         case unresolved
         // Providers using their own credentials can return no account.
         case confirmed(CodexReviewBackendModel.Account.Kind?)
-
-        package var kind: CodexReviewBackendModel.Account.Kind? {
-            if case .confirmed(let kind) = self { kind } else { nil }
-        }
     }
 
     package var model: String?

@@ -246,8 +246,16 @@ extension CodexReviewStore {
         var unpublishedAttempt: StoreReviewActiveAttempt?
         var cleanupCancellationRequest: ReviewCancellationRequestReceipt?
         do {
-            try await waitForModelCatalog(ifNeeded: start.needsModelCatalog)
-            guard !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
+            // The account can change during the history write. Keep the same
+            // execution timestamp if the new catalog changes the default.
+            while true {
+                try await waitForModelCatalog(ifNeeded: start.selection.needsModelCatalog)
+                guard !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
+                let model = start.selection.model(in: backend.currentSettingsSnapshot)
+                guard model != job.core.run.model, let startedAt = job.core.lifecycle.startedAt else { break }
+                job.core.run.model = model
+                try await persistReviewExecutionStart(id: job.id, model: model, at: startedAt)
+            }
             let request = reviewStartRequest(for: job, start: start, model: job.core.run.model)
             let backendAttempt = try await backend.startReview(
                 request,
@@ -1869,9 +1877,9 @@ extension CodexReviewStore {
     ) async throws -> Int? {
         guard recoveryState.isReadyToStageRecovery else { return nil }
         repeat {
-            try await waitForModelCatalog(ifNeeded: start.needsModelCatalog)
+            try await waitForModelCatalog(ifNeeded: start.daybreak != nil)
             guard await inputs.networkStatusTracker.currentStatus() == .satisfied else { return nil }
-        } while start.needsModelCatalog && isRefreshingModelCatalog
+        } while start.daybreak != nil && isRefreshingModelCatalog
         guard case .running(let destinationGeneration, _, _) = runtimeState else { return nil }
         let subscriptionID = try await stagePreparedRecovery(
             receipt,

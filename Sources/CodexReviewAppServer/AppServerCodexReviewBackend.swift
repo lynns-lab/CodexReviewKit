@@ -667,9 +667,13 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         while true {
             let catalog = try await reviewCatalog()
             let item = catalog.snapshot.models.first { $0.model == model }
-            var account: ProviderAccount? = .init(
-                provider: catalog.snapshot.modelProvider, kind: catalog.snapshot.catalogAccount.kind
+            let provider = modelProvider ?? previousAccount?.provider ?? catalog.snapshot.modelProvider
+            var account = ProviderAccount(
+                provider: provider, kind: previousAccount?.provider == provider ? previousAccount?.kind : nil
             )
+            if provider == catalog.snapshot.modelProvider, case .confirmed(let kind) = catalog.snapshot.catalogAccount {
+                account = .init(provider: provider, kind: kind)
+            }
             guard let threadID else { return (item?.cyberAccessProgram(daybreak: daybreak), account) }
 
             // A resumed thread can still use a different provider's catalog.
@@ -677,20 +681,15 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             let program: CodexReviewSettings.CyberAccessProgram?
             do {
                 var resolved = item
-                if let modelProvider = modelProvider ?? previousAccount?.provider,
-                   modelProvider != catalog.snapshot.modelProvider {
-                    account = .init(
-                        provider: modelProvider,
-                        kind: previousAccount?.provider == modelProvider ? previousAccount?.kind : nil
-                    )
+                if provider != catalog.snapshot.modelProvider {
                     let config = try await client.send(AppServerAPI.Config.Read.Request()).config
-                    if config.supportsCyberAccessPrograms(for: modelProvider) {
+                    if config.supportsCyberAccessPrograms(for: provider) {
                         // account/read describes only the current default provider.
-                        if modelProvider == config.activeModelProvider {
-                            account = .init(provider: modelProvider, kind: try await readAuth()?.kind)
+                        if provider == config.activeModelProvider {
+                            account = .init(provider: provider, kind: try await readAuth()?.kind)
                         }
                         let models = try await readAvailableModels(
-                            config: config, accountKind: account?.kind, modelProvider: modelProvider
+                            config: config, accountKind: account.kind, modelProvider: provider
                         )
                         resolved = models.first { $0.model == model }
                     } else {

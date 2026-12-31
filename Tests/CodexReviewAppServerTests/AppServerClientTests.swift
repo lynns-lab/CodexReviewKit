@@ -3028,6 +3028,28 @@ struct AppServerClientTests {
         #expect(query["modelProvider"] as? String == "original")
     }
 
+    @Test func failedAccountRefreshKeepsTheThreadAccountForRecovery() async throws {
+        let transport = FakeJSONRPCTransport()
+        try await enqueueInitialize(transport)
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: {
+            var snapshot = CodexReviewSettings.Snapshot()
+            snapshot.catalogState = .failed("Account unavailable")
+            return (nil, snapshot)
+        })
+        let run = CodexReviewBackendModel.Review.Run(
+            threadID: "thread", turnID: "prior", reviewThreadID: "thread", model: "model",
+            providerAccount: .init(provider: "openai", kind: .apiKey)
+        )
+        let handoff = try await makeResolvedRecoveryHandoffForTesting(backend, run: run)
+        await transport.enqueueRawResponse(Data(#"{"model":"model","modelProvider":"openai"}"#.utf8), for: "thread/resume")
+        try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn"), for: "turn/start")
+        let recovered = try await backend.resumeReviewRecovery(handoff, request: .init(
+            jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
+            model: "model", daybreak: true
+        ), admission: ReviewStartAdmission())
+        #expect(recovered.run.providerAccount == run.providerAccount)
+    }
+
     @Test(arguments: [false, true])
     func turnUsesTheDaybreakProgramForTheResolvedModel(providerChanged: Bool) async throws {
         let transport = FakeJSONRPCTransport()

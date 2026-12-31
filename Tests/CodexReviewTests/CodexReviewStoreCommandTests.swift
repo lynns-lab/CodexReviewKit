@@ -174,7 +174,7 @@ struct CodexReviewStoreCommandTests {
     }
 
     @Test func cancellingCatalogBlockedReviewLetsAutomaticReviewStart() async throws {
-        let backend = FakeCodexReviewBackend(settings: .init(daybreak: true))
+        let backend = FakeCodexReviewBackend(settings: .init(model: "configured", daybreak: true))
         let store = CodexReviewStore.makeTestingStore(
             backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
         )

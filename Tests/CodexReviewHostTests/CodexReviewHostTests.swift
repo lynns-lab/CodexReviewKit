@@ -725,14 +725,16 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test(arguments: [nil, "removed"] as [String?], [true, false])
+    @Test(arguments: [
+        (nil, false, true), ("removed", false, true), (nil, true, true), (nil, true, nil),
+    ] as [(String?, Bool, Bool?)])
     func catalogRefreshResolvesTheDefaultAndRechecksPendingChoices(
-        previousGlobalModel: String?, accountChanged: Bool
+        previousGlobalModel: String?, accountChanged: Bool, daybreak: Bool?
     ) async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
-        let config = AppServerAPI.Config.Snapshot(daybreak: true)
+        let config = AppServerAPI.Config.Snapshot(daybreak: daybreak)
         let model = CodexReviewSettings.ModelCatalogItem(
             id: "default", model: "default", displayName: "Default", hidden: false,
             supportedReasoningEfforts: [.init(reasoningEffort: .medium, description: "Medium")],
@@ -741,7 +743,7 @@ struct CodexReviewHostTests {
         )
         try await enqueueRuntimeStartResponses(
             transport, accountEmail: "review@example.com",
-            config: .init(model: previousGlobalModel, daybreak: true), models: [model]
+            config: .init(model: previousGlobalModel, daybreak: daybreak), models: [model]
         )
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": home.path],
@@ -760,7 +762,7 @@ struct CodexReviewHostTests {
             for: "account/read"
         )
         try await transport.enqueue(
-            AppServerAPI.Config.Read.Response(config: .init(model: previousGlobalModel, daybreak: true)), for: "config/read"
+            AppServerAPI.Config.Read.Response(config: .init(model: previousGlobalModel, daybreak: daybreak)), for: "config/read"
         )
         try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
         await store.refreshSettings()
@@ -789,6 +791,7 @@ struct CodexReviewHostTests {
             sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
         )
         #expect(review.core.run.model == (accountChanged ? nil : model.model))
+        #expect(review.core.lifecycle.status == .queued)
         await gate.open()
         try #require(await StoreSnapshotProbe(store: store).waitUntil {
             $0.job(review.jobID)?.activeRun?.turnID == "turn"
@@ -798,7 +801,7 @@ struct CodexReviewHostTests {
         let thread = try #require(requests.first { $0.method == "thread/start" })
         let params = try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: thread.params)
         #expect(params.model == model.model)
-        #expect(params.daybreakEnabled == true)
+        #expect(params.daybreakEnabled == daybreak)
         try await emitInterruptedTurn(transport, threadID: "thread", turnID: "turn", message: "Finished test")
         _ = try await store.awaitReview(sessionID: "client", jobID: review.jobID, timeout: .seconds(2))
         await store.stop()

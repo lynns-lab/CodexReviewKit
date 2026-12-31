@@ -22,6 +22,7 @@ struct ReviewHistoryDatabaseTests {
         #expect(row?.acceptedAt == ReviewHistoryTimestamp.encode(acceptedAt))
 
         let executionDate = acceptedAt.addingTimeInterval(120)
+        try await database.recordExecutionStarted(id: queued.id, model: "prior-default", at: executionDate)
         try await database.recordExecutionStarted(id: queued.id, model: "gpt-5", at: executionDate)
         if !processExited {
             _ = try await database.recordTerminal(

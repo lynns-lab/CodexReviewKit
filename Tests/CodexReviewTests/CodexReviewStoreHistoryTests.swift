@@ -109,17 +109,24 @@ struct CodexReviewStoreHistoryTests {
         #expect(await history.terminalRecords().map(\.id) == [result.jobID])
     }
 
-    @Test(arguments: [false, true])
-    func executionStartUsesEligibilityRefreshedWhileSavingHistory(cancelWhileRefreshing: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func executionStartUsesEligibilityRefreshedWhileSavingHistory(
+        cancelWhileRefreshing: Bool, useDefault: Bool
+    ) async throws {
         let entered = AsyncGate()
         let release = AsyncGate()
         let history = ReviewHistoryPersistenceProbe(executionWriteEntered: entered, executionWriteRelease: release)
-        var model = CodexReviewSettings.ModelCatalogItem(
-            id: "model", model: "model", displayName: "Model", hidden: false,
-            supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: [],
-            supportedCyberAccessPrograms: [.standard, .daybreakBlue]
+        func model(_ name: String) -> CodexReviewSettings.ModelCatalogItem {
+            .init(
+                id: name, model: name, displayName: name, hidden: false,
+                supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: [],
+                supportedCyberAccessPrograms: [.standard, .daybreakBlue], isDefault: true
+            )
+        }
+        let daybreak = useDefault ? nil : true
+        let backend = FakeCodexReviewBackend(
+            settings: .init(model: useDefault ? nil : "model", daybreak: daybreak, models: [model("model")])
         )
-        let backend = FakeCodexReviewBackend(settings: .init(model: model.model, daybreak: true, models: [model]))
         let store = makeStore(history: history, backend: backend)
         await store.refreshSettings()
         let request = Task {
@@ -146,8 +153,10 @@ struct CodexReviewStoreHistoryTests {
             #expect(store.isRefreshingModelCatalog)
             return
         }
-        model.supportedCyberAccessPrograms = [.standard, .daybreakRed]
-        await backend.setSettingsSnapshot(.init(model: model.model, daybreak: false, models: [model]))
+        let expectedModel = useDefault ? "new-default" : "model"
+        var refreshed = model(expectedModel)
+        refreshed.supportedCyberAccessPrograms = [.standard, .daybreakRed]
+        await backend.setSettingsSnapshot(.init(model: useDefault ? nil : "model", daybreak: false, models: [refreshed]))
         store.requestModelCatalogRefresh()
         await release.open()
         try await backend.waitForStartReview(timeout: .seconds(2))
@@ -156,8 +165,9 @@ struct CodexReviewStoreHistoryTests {
         let commands = await backend.recordedCommands()
         #expect(commands.contains { command in
             guard case .startReview(let start) = command else { return false }
-            return start.model == "model" && start.daybreak == true
+            return start.model == expectedModel && start.daybreak == daybreak
         })
+        #expect(await history.startedRecords().first?.model == expectedModel)
     }
 
     @Test func suspensionDuringAcceptancePersistenceKeepsTheRequestQueued() async throws {

@@ -6,7 +6,6 @@ package final class QueuedReviewStart {
     package let request: CodexReviewAPI.Start.Request
     let selection: CodexReviewSettingsService.ReviewSelection
     var daybreak: Bool? { selection.daybreak }
-    var needsModelCatalog: Bool { selection.isPending || daybreak != nil }
     package let admission: ReviewStartAdmission
     private enum Dispatch {
         case pending
@@ -57,7 +56,7 @@ extension CodexReviewStore {
 
     private var nextQueuedReviewStart: (id: String, start: QueuedReviewStart)? {
         guard let next = queuedReviewStarts.min(by: { $0.value.ordinal < $1.value.ordinal }),
-              !next.value.needsModelCatalog || !isRefreshingModelCatalog,
+              !next.value.selection.needsModelCatalog || !isRefreshingModelCatalog,
               historyStartReceipts.values.contains(where: { $0.ordinal < next.value.ordinal }) == false
         else { return nil }
         return (next.key, next.value)
@@ -147,7 +146,7 @@ extension CodexReviewStore {
         }
     }
 
-    private func persistReviewExecutionStart(id: String, model: String?, at date: Date) async throws {
+    func persistReviewExecutionStart(id: String, model: String?, at date: Date) async throws {
         let persistence = historyPersistence
         guard let receipt = historyMutationCoordinator.enqueue(
             intent: id,

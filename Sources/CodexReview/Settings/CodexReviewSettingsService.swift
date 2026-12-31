@@ -255,7 +255,8 @@ package final class CodexReviewSettingsService {
     package final class ReviewSelection {
         private var configuredModel: String?
         private(set) var daybreak: Bool?
-        private(set) var isPending = true
+        private var isPending = true
+        var needsModelCatalog: Bool { isPending || configuredModel == nil || daybreak != nil }
 
         fileprivate init(knownModel: String?) {
             configuredModel = knownModel

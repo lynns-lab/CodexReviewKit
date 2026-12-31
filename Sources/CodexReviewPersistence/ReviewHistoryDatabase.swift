@@ -82,7 +82,8 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
         let timestamp = ReviewHistoryTimestamp.encode(date)
         let startedModel = model?.nilIfEmpty
         try write(database) { db in
-            try ReviewRecordRow.where { $0.id.eq(id) && $0.phase.eq("queued") }
+            try ReviewRecordRow.find(id)
+                .where { $0.phase.eq("queued") || ($0.phase.eq("active") && $0.startedAt.eq(timestamp)) }
                 .update {
                     $0.phase = "active"
                     $0.startedModel = #bind(startedModel)
@@ -91,7 +92,7 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
                 }
                 .execute(db)
             guard db.changesCount == 1 else {
-                throw ReviewHistoryDatabaseError.invalidRecord(id: id, reason: "review is not queued")
+                throw ReviewHistoryDatabaseError.invalidRecord(id: id, reason: "review is not queued or has a different execution start")
             }
         }
     }
