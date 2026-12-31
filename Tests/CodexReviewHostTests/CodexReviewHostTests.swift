@@ -264,11 +264,32 @@ struct CodexReviewHostTests {
         #expect(store.auth.selectedAccount?.accountKey == "review@example.com")
 
         // Removing the user override can expose a lower-priority Daybreak setting.
+        let readback = AsyncGate()
+        await transport.holdNext(method: "config/read", gate: readback)
         await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
         try await transport.enqueue(AppServerAPI.Config.Read.Response(config: initial), for: "config/read")
         try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
-        await store.updateSettingsDaybreak(nil)
+        let clear = Task { await store.updateSettingsDaybreak(nil) }
+        await transport.waitForActiveRequests(method: "config/read")
+        try await enqueueLiveRouteReviewStartResponses(
+            transport, threadID: "inherited-thread", turnID: "inherited-turn", model: "review-model"
+        )
+        try await enqueueReviewCleanupResponses(transport)
+        let inherited = try await store.startReview(
+            sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
+        )
+        #expect(inherited.core.lifecycle.status == .queued)
+        await readback.open()
+        await clear.value
         #expect(store.settings.effectiveCyberAccessProgram == .daybreakBlue)
+        try #require(await StoreSnapshotProbe(store: store).waitUntil {
+            $0.job(inherited.jobID)?.activeRun?.turnID == "inherited-turn"
+        } != nil)
+        let inheritedTurn = try #require(await transport.recordedRequests().last { $0.method == "turn/start" })
+        let inheritedParams = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: inheritedTurn.params)
+        #expect(inheritedParams.cyberAccessProgram == .daybreakBlue)
+        try await emitInterruptedTurn(transport, threadID: "inherited-thread", turnID: "inherited-turn", message: "Finished test")
+        _ = try await store.awaitReview(sessionID: "client", jobID: inherited.jobID, timeout: .seconds(2))
 
         let effort = try #require(CodexReviewSettings.ReasoningEffort(rawValue: "future-effort"))
         let beforeWrite = await transport.recordedRequests().count
@@ -570,6 +591,30 @@ struct CodexReviewHostTests {
         #expect(store.settings.lastErrorMessage == nil)
         #expect(await transport.recordedRequests().count { $0.method == "config/batchWrite" } == 2)
         #expect(!store.isRefreshingModelCatalog)
+        await store.stop()
+    }
+
+    @Test func providerChangeDiscardsThePreviousCatalogDefaultEvenIfListingFails() async throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let transport = FakeJSONRPCTransport()
+        let model = CodexReviewSettings.ModelCatalogItem(
+            id: "old", model: "old", displayName: "Old", hidden: false,
+            supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: [], isDefault: true
+        )
+        try await enqueueRuntimeStartResponses(transport, config: .init(), models: [model])
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": home.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            transport: transport
+        )
+        await store.start()
+        #expect(store.settings.effectiveModel == "old")
+        await transport.enqueueRawResponse(Data(#"{"config":{"model_provider":"alternate"}}"#.utf8), for: "config/read")
+        await transport.enqueueFailure(.responseError(code: -32603, message: "Unavailable"), for: "model/list")
+        await store.refreshSettings()
+        #expect(store.settings.lastErrorMessage != nil)
+        #expect(store.settings.effectiveModel == nil)
         await store.stop()
     }
 

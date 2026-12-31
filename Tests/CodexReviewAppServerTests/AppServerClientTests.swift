@@ -2969,8 +2969,8 @@ struct AppServerClientTests {
         if !resume { #expect(methods.contains("thread/delete")) }
     }
 
-    @Test(arguments: [true, false])
-    @MainActor func resumedThreadUsesItsOwnProviderCatalog(offersDaybreak: Bool) async throws {
+    @Test(arguments: [true, false], [false, true])
+    @MainActor func resumedThreadUsesItsOwnProviderCatalog(offersDaybreak: Bool, apiKey: Bool) async throws {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)
         await transport.enqueueRawResponse(Data(#"{"model":"shared","modelProvider":"original"}"#.utf8), for: "thread/resume")
@@ -2983,10 +2983,11 @@ struct AppServerClientTests {
             await transport.enqueueRawResponse(Data("""
             {"config":{"model_provider":"openai","model_providers":{"original":{"capabilities":{"cyber_access_programs":true}}}}}
             """.utf8), for: "config/read")
-            try await transport.enqueue(
-                AppServerAPI.Account.Read.Response(account: offersDaybreak ? .chatGPT(email: "test@example.com", planType: "pro") : .apiKey),
-                for: "account/read"
-            )
+            if apiKey, offersDaybreak {
+                await transport.enqueueRawResponse(Data("""
+                {"data":[{"name":"api_key_cyber_access_programs","enabled":false}],"nextCursor":null}
+                """.utf8), for: "experimentalFeature/list")
+            }
             await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
             try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
         }
@@ -3012,13 +3013,14 @@ struct AppServerClientTests {
         let handoff = try await makeResolvedRecoveryHandoffForTesting(backend, run: run)
         _ = try await backend.resumeReviewRecovery(handoff, request: .init(
             jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
-            model: "shared", daybreak: true
+            model: "shared", daybreak: true, originalAccountKind: apiKey ? .apiKey : .chatGPT
         ), admission: ReviewStartAdmission())
         let requests = await transport.recordedRequests()
         let turn = try #require(requests.first { $0.method == "turn/start" })
         let program = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params).cyberAccessProgram
-        #expect(program == (offersDaybreak ? .daybreakRed : nil))
-        #expect(!requests.contains { $0.method == "experimentalFeature/list" })
+        #expect(program == (offersDaybreak && !apiKey ? .daybreakRed : nil))
+        #expect(requests.contains { $0.method == "experimentalFeature/list" } == (offersDaybreak && apiKey))
+        #expect(!requests.contains { $0.method == "account/read" })
         let list = try #require(requests.first { $0.method == "model/list" })
         let query = try #require(JSONSerialization.jsonObject(with: list.params) as? [String: Any])
         #expect(query["modelProvider"] as? String == "original")

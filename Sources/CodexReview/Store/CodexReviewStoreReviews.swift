@@ -161,6 +161,7 @@ extension CodexReviewStore {
             request: validatedRequest,
             model: started.model,
             daybreak: reviewSettings.daybreak,
+            daybreakReadback: reviewSettings.readback,
             admission: admission
         )
         queuedReviewStarts[jobID] = queued
@@ -206,7 +207,8 @@ extension CodexReviewStore {
             sessionID: job.sessionID,
             request: start.request,
             model: model,
-            daybreak: start.daybreak
+            daybreak: start.daybreak,
+            originalAccountKind: start.originalAccountKind
         )
     }
 
@@ -247,8 +249,9 @@ extension CodexReviewStore {
         var unpublishedAttempt: StoreReviewActiveAttempt?
         var cleanupCancellationRequest: ReviewCancellationRequestReceipt?
         do {
-            try await waitForModelCatalog(ifNeeded: start.daybreak != nil)
+            try await waitForModelCatalog(ifNeeded: start.needsModelCatalog)
             guard !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
+            start.originalAccountKind = auth.selectedAccount?.kind
             let request = reviewStartRequest(for: job, start: start, model: start.model)
             let backendAttempt = try await backend.startReview(
                 request,
@@ -1870,9 +1873,9 @@ extension CodexReviewStore {
     ) async throws -> Int? {
         guard recoveryState.isReadyToStageRecovery else { return nil }
         repeat {
-            try await waitForModelCatalog(ifNeeded: start.daybreak != nil)
+            try await waitForModelCatalog(ifNeeded: start.needsModelCatalog)
             guard await inputs.networkStatusTracker.currentStatus() == .satisfied else { return nil }
-        } while start.daybreak != nil && isRefreshingModelCatalog
+        } while start.needsModelCatalog && isRefreshingModelCatalog
         guard case .running(let destinationGeneration, _, _) = runtimeState else { return nil }
         let subscriptionID = try await stagePreparedRecovery(
             receipt,

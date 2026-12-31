@@ -1361,7 +1361,9 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 let snapshot = try await appServerBackend.readSettings(for: accountKind) { [self] configuration in
                     guard catalogRead == .reading else { return }
                     var pending = configuration
-                    pending.catalogDefaultModel = currentSettingsSnapshot.catalogDefaultModel
+                    if pending.modelProvider == currentSettingsSnapshot.modelProvider {
+                        pending.catalogDefaultModel = currentSettingsSnapshot.catalogDefaultModel
+                    }
                     pending.catalogState = .invalidated
                     currentSettingsSnapshot = pending
                 }
@@ -1402,6 +1404,13 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         }
         // A deletion can expose a lower-priority value even when Codex reports "ok".
         if changesModel || status == .requiresRefresh || edits.contains(where: \.removesOverride) || retryReadback {
+            let readsDaybreak = edits.contains { edit in
+                if case .daybreak = edit { return edit.removesOverride || status == .requiresRefresh }
+                return false
+            }
+            let service = readsDaybreak ? attachedStore?.settingsService : nil
+            service?.beginDaybreakReadback()
+            defer { service?.finishDaybreakReadback() }
             _ = try await refreshSettings()
         }
     }

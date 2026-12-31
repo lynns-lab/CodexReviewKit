@@ -246,9 +246,31 @@ package final class CodexReviewSettingsService {
     private var epochDrainWaiters: [UInt64: [CheckedContinuation<Void, Never>]] = [:]
     private var runtimeCommitOperation: RuntimeCommitOperation?
 
-    var confirmedReviewSettings: (model: String?, daybreak: Bool?) {
+    @MainActor
+    package final class DaybreakReadback {
+        private(set) var enabled: Bool?
+        private(set) var isPending = true
+
+        fileprivate func resolve(_ enabled: Bool?) {
+            self.enabled = enabled
+            isPending = false
+        }
+    }
+
+    private var pendingDaybreakReadback: DaybreakReadback?
+
+    package func beginDaybreakReadback() {
+        pendingDaybreakReadback = DaybreakReadback()
+    }
+
+    package func finishDaybreakReadback() {
+        pendingDaybreakReadback?.resolve(backend.currentSettingsSnapshot.daybreak)
+        pendingDaybreakReadback = nil
+    }
+
+    var confirmedReviewSettings: (model: String?, daybreak: Bool?, readback: DaybreakReadback?) {
         let snapshot = backend.currentSettingsSnapshot
-        return (snapshot.model ?? snapshot.fallbackModel, snapshot.daybreak)
+        return (snapshot.model ?? snapshot.fallbackModel, snapshot.daybreak, pendingDaybreakReadback)
     }
 
     package var runtimeCutoverStatus: RuntimeCutoverStatus {

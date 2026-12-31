@@ -5,7 +5,13 @@ package final class QueuedReviewStart {
     package let ordinal: UInt64
     package let request: CodexReviewAPI.Start.Request
     package let model: String?
-    package let daybreak: Bool?
+    private let confirmedDaybreak: Bool?
+    private let daybreakReadback: CodexReviewSettingsService.DaybreakReadback?
+    var originalAccountKind: CodexReviewBackendModel.Account.Kind?
+    var daybreak: Bool? {
+        if let daybreakReadback { daybreakReadback.enabled } else { confirmedDaybreak }
+    }
+    var needsModelCatalog: Bool { daybreakReadback?.isPending == true || daybreak != nil }
     package let admission: ReviewStartAdmission
     private enum Dispatch {
         case pending
@@ -19,12 +25,14 @@ package final class QueuedReviewStart {
         request: CodexReviewAPI.Start.Request,
         model: String?,
         daybreak: Bool?,
+        daybreakReadback: CodexReviewSettingsService.DaybreakReadback?,
         admission: ReviewStartAdmission
     ) {
         self.ordinal = ordinal
         self.request = request
         self.model = model
-        self.daybreak = daybreak
+        confirmedDaybreak = daybreak
+        self.daybreakReadback = daybreakReadback
         self.admission = admission
     }
 
@@ -58,7 +66,7 @@ extension CodexReviewStore {
 
     private var nextQueuedReviewStart: (id: String, start: QueuedReviewStart)? {
         guard let next = queuedReviewStarts.min(by: { $0.value.ordinal < $1.value.ordinal }),
-              next.value.daybreak == nil || !isRefreshingModelCatalog,
+              !next.value.needsModelCatalog || !isRefreshingModelCatalog,
               historyStartReceipts.values.contains(where: { $0.ordinal < next.value.ordinal }) == false
         else { return nil }
         return (next.key, next.value)

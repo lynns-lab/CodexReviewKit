@@ -649,7 +649,11 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
     }
 
     private func cyberAccessProgram(
-        model: String?, daybreak: Bool?, threadID: String? = nil, modelProvider: String? = nil
+        model: String?,
+        daybreak: Bool?,
+        threadID: String? = nil,
+        modelProvider: String? = nil,
+        originalAccountKind: CodexReviewBackendModel.Account.Kind? = nil
     ) async throws -> CodexReviewSettings.CyberAccessProgram? {
         guard let model, let daybreak else { return nil }
         while true {
@@ -666,7 +670,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
                     let config = try await client.send(AppServerAPI.Config.Read.Request()).config
                     if config.supportsCyberAccessPrograms(for: modelProvider) {
                         let models = try await readAvailableModels(
-                            config: config, accountKind: try await readAuth()?.kind, modelProvider: modelProvider
+                            // account/read reports the current default provider, not the resumed thread.
+                            config: config, accountKind: originalAccountKind, modelProvider: modelProvider
                         )
                         resolved = models.first { $0.model == model }
                     } else {
@@ -721,7 +726,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             prepareForDispatch: { [self] params in
                 var params = params
                 params.cyberAccessProgram = try await cyberAccessProgram(
-                    model: provisionalRun.model, daybreak: request.daybreak, threadID: threadID, modelProvider: modelProvider
+                    model: provisionalRun.model, daybreak: request.daybreak, threadID: threadID,
+                    modelProvider: modelProvider, originalAccountKind: request.originalAccountKind
                 )
                 try await admission.admitReviewStartDispatch(for: provisionalRun)
                 return params

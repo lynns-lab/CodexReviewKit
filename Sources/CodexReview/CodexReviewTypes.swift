@@ -134,19 +134,22 @@ struct Start: Equatable, Sendable {
     package var request: CodexReviewAPI.Start.Request
     package var model: String?
     package let daybreak: Bool?
+    package let originalAccountKind: CodexReviewBackendModel.Account.Kind?
 
     package init(
         jobID: String,
         sessionID: String,
         request: CodexReviewAPI.Start.Request,
         model: String? = nil,
-        daybreak: Bool? = nil
+        daybreak: Bool? = nil,
+        originalAccountKind: CodexReviewBackendModel.Account.Kind? = nil
     ) {
         self.jobID = jobID
         self.sessionID = sessionID
         self.request = request
         self.model = model
         self.daybreak = daybreak
+        self.originalAccountKind = originalAccountKind
     }
 }
 }
