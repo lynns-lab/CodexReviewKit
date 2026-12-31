@@ -475,6 +475,7 @@ struct CodexReviewHostTests {
         }
         let write = Task { await store.updateSettingsServiceTier(.normal) }
         await transport.waitForActiveRequests(method: "config/batchWrite")
+        if !notification { await store.updateSettingsModel(model.model) }
         await store.updateSettingsReasoningEffort(notification ? .medium : nil)
         await store.updateSettingsServiceTier(.fast)
         await store.updateSettingsDaybreak(false)

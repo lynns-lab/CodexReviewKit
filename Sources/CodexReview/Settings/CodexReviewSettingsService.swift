@@ -779,7 +779,8 @@ package final class CodexReviewSettingsService {
             intents.last { if case .serviceTier = $0.intent { true } else { false } },
             intents.last { if case .daybreak = $0.intent { true } else { false } },
         ].compactMap { $0 }
-        if let model = intents.last(where: { if case .model = $0.intent { true } else { false } }) {
+        if let model = intents.last(where: { if case .model = $0.intent { true } else { false } }),
+           case .model(let requested) = model.intent, requested != lastPersistedSelection.model {
             return await persistSelectionBatch([model] + options, to: settingsStore)
         }
         var failures: [any Error] = []
