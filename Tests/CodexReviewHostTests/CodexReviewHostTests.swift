@@ -320,7 +320,8 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test func clearingDaybreakSurvivesCatalogFailure() async throws {
+    @Test(arguments: ["config/read", "model/list"])
+    func clearingDaybreakSurvivesReadbackFailure(failingMethod: String) async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
@@ -334,14 +335,28 @@ struct CodexReviewHostTests {
         await enqueueSignedInModelCatalog(transport)
         await store.refreshSettings()
         #expect(store.settings.effectiveCyberAccessProgram == .daybreakBlue)
+        let models = store.settings.models
         await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
-        try await transport.enqueue(AppServerAPI.Config.Read.Response(config: .init(reviewModel: "gpt-5")), for: "config/read")
-        await transport.enqueueFailure(.responseError(code: -32603, message: "Catalog unavailable"), for: "model/list")
+        if failingMethod == "model/list" {
+            try await transport.enqueue(AppServerAPI.Config.Read.Response(config: .init(reviewModel: "gpt-5")), for: "config/read")
+        }
+        await transport.enqueueFailure(.responseError(code: -32603, message: "Readback unavailable"), for: failingMethod)
         await store.updateSettingsDaybreak(nil)
         #expect(store.settings.selectedDaybreak == nil)
         #expect(store.backend.currentSettingsSnapshot.daybreak == nil)
         #expect(store.settings.effectiveCyberAccessProgram == nil)
-        #expect(store.settings.lastErrorMessage?.contains("Catalog unavailable") == true)
+        #expect(store.settings.lastErrorMessage?.contains("Readback unavailable") == true)
+
+        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        try await transport.enqueue(
+            AppServerAPI.Config.Read.Response(config: .init(reviewModel: "gpt-5", modelReasoningEffort: "medium", daybreak: false)),
+            for: "config/read"
+        )
+        try await transport.enqueue(AppServerAPI.Model.List.Response(data: models), for: "model/list")
+        await store.updateSettingsReasoningEffort(.medium)
+        #expect(store.settings.selectedDaybreak == false)
+        #expect(store.settings.effectiveCyberAccessProgram == .standard)
+        #expect(store.settings.lastErrorMessage == nil)
         await store.stop()
     }
 
@@ -558,7 +573,8 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
-    @Test func catalogRefreshKeepsTheDefaultAndRechecksPendingChoices() async throws {
+    @Test(arguments: [nil, "removed"] as [String?])
+    func catalogRefreshKeepsTheDefaultAndRechecksPendingChoices(previousGlobalModel: String?) async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
@@ -569,7 +585,10 @@ struct CodexReviewHostTests {
             defaultReasoningEffort: .medium, supportedServiceTiers: [],
             supportedCyberAccessPrograms: [.standard, .daybreakBlue], isDefault: true
         )
-        try await enqueueRuntimeStartResponses(transport, accountEmail: "review@example.com", config: config, models: [model])
+        try await enqueueRuntimeStartResponses(
+            transport, accountEmail: "review@example.com",
+            config: .init(model: previousGlobalModel, daybreak: true), models: [model]
+        )
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": home.path],
             webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,

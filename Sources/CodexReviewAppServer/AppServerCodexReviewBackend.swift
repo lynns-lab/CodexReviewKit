@@ -383,7 +383,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         )
         await onConfiguration?(settings)
         settings.models = try await readAvailableModels(for: accountKind, features: config.features)
-        settings.fallbackModel = settings.fallbackModel ?? settings.models.first(where: \.isDefault)?.model
+        settings.catalogDefaultModel = settings.models.first(where: \.isDefault)?.model
         return settings
     }
 

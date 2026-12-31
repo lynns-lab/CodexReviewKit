@@ -749,6 +749,7 @@ package final class CodexReviewSettingsService {
         // A confirmed model write can outlive a failed readback. Resolve dependent
         // edits against a fresh catalog while still allowing global preferences.
         let needsRefresh = backend.currentSettingsSnapshot.catalogState != .current
+            && backend.currentSettingsSnapshot.models.isEmpty
             && intents.contains { $0.intent.needsModelCatalog }
         var failure = needsRefresh ? await performRefresh() : nil
         let previous = lastPersistedSelection

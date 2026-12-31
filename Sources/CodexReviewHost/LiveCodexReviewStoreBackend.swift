@@ -1359,11 +1359,10 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 }
                 let snapshot = try await appServerBackend.readSettings(for: accountKind) { [self] configuration in
                     guard catalogRead == .reading else { return }
-                    // Without a configured model, only model/list can replace the last default.
-                    let fallback = configuration.fallbackModel ?? currentSettingsSnapshot.fallbackModel
-                    currentSettingsSnapshot = configuration
-                    currentSettingsSnapshot.fallbackModel = fallback
-                    currentSettingsSnapshot.catalogState = .invalidated
+                    var pending = configuration
+                    pending.catalogDefaultModel = currentSettingsSnapshot.catalogDefaultModel
+                    pending.catalogState = .invalidated
+                    currentSettingsSnapshot = pending
                 }
                 if catalogRead == .reading {
                     currentSettingsSnapshot = snapshot
@@ -1371,9 +1370,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 }
             } catch {
                 if catalogRead == .reading {
-                    if currentSettingsSnapshot.models.isEmpty {
-                        currentSettingsSnapshot.catalogState = .failed(error.localizedDescription)
-                    }
+                    currentSettingsSnapshot.catalogState = .failed(error.localizedDescription)
                     throw error
                 }
             }
@@ -1393,16 +1390,17 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         defer {
             if let refresh { attachedStore?.finishModelCatalogRefresh(refresh) }
         }
+        let retryReadback = currentSettingsSnapshot.modelCatalogErrorMessage != nil
         let status = try await appServerBackend.applySettings(edits)
         if status == .applied {
-            // A deletion can expose a lower-priority value even when Codex reports "ok".
-            currentSettingsSnapshot.apply(edits.filter { !$0.removesOverride })
+            currentSettingsSnapshot.apply(edits)
         }
         // Older servers do not notify clients when model eligibility changes.
         if changesModel {
             currentSettingsSnapshot.models.removeAll()
         }
-        if changesModel || status == .requiresRefresh || edits.contains(where: \.removesOverride) {
+        // A deletion can expose a lower-priority value even when Codex reports "ok".
+        if changesModel || status == .requiresRefresh || edits.contains(where: \.removesOverride) || retryReadback {
             _ = try await refreshSettings()
         }
     }

@@ -379,7 +379,9 @@ struct Snapshot: Equatable, Sendable {
     }
 
     package var model: String?
-    package var fallbackModel: String?
+    private let globalModel: String?
+    package var catalogDefaultModel: String?
+    package var fallbackModel: String? { globalModel ?? catalogDefaultModel }
     package var reasoningEffort: CodexReviewSettings.ReasoningEffort?
     package var serviceTier: CodexReviewSettings.ServiceTier?
     package var daybreak: Bool?
@@ -399,7 +401,8 @@ struct Snapshot: Equatable, Sendable {
         models: [CodexReviewSettings.ModelCatalogItem] = []
     ) {
         self.model = model
-        self.fallbackModel = fallbackModel
+        globalModel = fallbackModel
+        catalogDefaultModel = models.first(where: \.isDefault)?.model
         self.reasoningEffort = reasoningEffort
         self.serviceTier = serviceTier
         self.daybreak = daybreak
