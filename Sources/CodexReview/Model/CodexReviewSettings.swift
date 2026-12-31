@@ -186,6 +186,11 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         cyberAccessProgram(daybreak: true)
     }
 
+    package var requiresDaybreak: Bool {
+        !supportedCyberAccessPrograms.contains(.standard)
+            && cyberAccessProgram(daybreak: true, threadForwarding: true) != nil
+    }
+
     package func cyberAccessProgram(daybreak: Bool?, threadForwarding: Bool? = nil) -> CyberAccessProgram? {
         guard let daybreak else { return nil }
         switch programPolicy {
@@ -399,7 +404,7 @@ struct Snapshot: Equatable, Sendable {
         case failed(String)
     }
 
-    package enum CatalogAccount: Equatable, Sendable {
+    package enum CatalogAccount: Codable, Equatable, Sendable {
         case unresolved
         // Providers using their own credentials can return no account.
         case confirmed(CodexReviewBackendModel.Account.Kind?)

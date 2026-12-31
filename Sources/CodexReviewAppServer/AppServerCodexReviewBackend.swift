@@ -389,19 +389,21 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         settings.providerAuthentication = config.authentication(for: settings.modelProvider)
         let accountKind = try await resolveAccount(settings)
         settings.catalogAccount = .confirmed(accountKind)
-        settings.models = try await readAvailableModels(config: config, accountKind: accountKind)
+        settings.models = try await readAvailableModels(config: config, account: settings.catalogAccount)
         settings.catalogDefaultModel = settings.models.first(where: \.isDefault)?.model
         return settings
     }
 
     private func readAvailableModels(
         config: AppServerAPI.Config.Snapshot,
-        accountKind: CodexReviewBackendModel.Account.Kind?,
+        account: CodexReviewSettings.Snapshot.CatalogAccount,
         modelProvider: String? = nil
     ) async throws -> [CodexReviewSettings.ModelCatalogItem] {
         let provider = modelProvider ?? config.activeModelProvider
         let supportsPrograms = config.supportsCyberAccessPrograms(for: provider)
-        let requiresAPIKeyForwarding = accountKind == .apiKey || config.authentication(for: provider) == .providerCredentials
+        let authentication = config.authentication(for: provider)
+        let requiresAPIKeyForwarding = account == .confirmed(.apiKey) || authentication == .providerCredentials
+            || (account == .unresolved && authentication == .openAI)
         var models = try await readModelCatalog(modelProvider: provider)
         let needsProgramRequirements = supportsPrograms && requiresAPIKeyForwarding
             && models.contains { !$0.supportedCyberAccessPrograms.isEmpty }
@@ -673,10 +675,10 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             var item = catalog.snapshot.models.first { $0.model == resolvedModel }
             let provider = modelProvider ?? (threadID == nil ? nil : account?.provider) ?? catalog.snapshot.modelProvider
             if account?.provider != provider {
-                account = .init(provider: provider, kind: nil)
+                account = .init(provider: provider, resolution: .unresolved)
             }
-            if provider == catalog.snapshot.modelProvider, case .confirmed(let kind) = catalog.snapshot.catalogAccount {
-                account = .init(provider: provider, kind: kind)
+            if provider == catalog.snapshot.modelProvider, case .confirmed = catalog.snapshot.catalogAccount {
+                account = .init(provider: provider, resolution: catalog.snapshot.catalogAccount)
             }
             guard let threadID else {
                 return (resolvedModel, item?.cyberAccessProgram(daybreak: daybreak), account)
@@ -691,15 +693,20 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
                     if config.supportsCyberAccessPrograms(for: provider) {
                         // account/read describes only the current default provider.
                         if provider == config.activeModelProvider {
-                            account = .init(provider: provider, kind: try await readAuth()?.kind)
+                            account = .init(provider: provider, resolution: .confirmed(try await readAuth()?.kind))
                         }
                         let models = try await readAvailableModels(
-                            config: config, accountKind: account?.kind, modelProvider: provider
+                            config: config, account: account?.resolution ?? .unresolved, modelProvider: provider
                         )
                         item = models.first { $0.model == resolvedModel }
                     } else {
                         item = nil
                     }
+                }
+                if daybreak == false, let item, item.requiresDaybreak {
+                    throw CodexReviewAPI.Error.invalidArguments(
+                        "\(item.model) requires Daybreak. Choose Daybreak or a model that supports Standard."
+                    )
                 }
                 if let item, case .apiKey = item.programPolicy,
                    let advertised = item.cyberAccessProgram(daybreak: daybreak, threadForwarding: true) {

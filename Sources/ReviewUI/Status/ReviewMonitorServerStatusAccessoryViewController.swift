@@ -162,7 +162,7 @@ struct StatusView: View {
 
     private var daybreakSelection: Binding<Bool?> {
         Binding(
-            get: { settings.effectiveCyberAccessProgram?.isDaybreak },
+            get: { settings.selectedDaybreak },
             set: { enabled in
                 Task { @MainActor in
                     await store.updateSettingsDaybreak(enabled)
@@ -178,6 +178,8 @@ struct StatusView: View {
                 Text("Automatic").tag(Bool?.none)
                 if model.supportedCyberAccessPrograms.contains(.standard) {
                     Text("Standard").tag(false)
+                } else if settings.selectedDaybreak == false {
+                    Text("Standard (Unavailable)").tag(false).selectionDisabled()
                 }
                 Text(program == .daybreakBlue ? "Daybreak Blue" : "Daybreak Red").tag(true)
             }
@@ -286,7 +288,7 @@ struct StatusView: View {
                         }
                         if let configured = settings.selectedServiceTier, configured != .normal,
                            !settings.availableServiceTiers.contains(where: { $0.id == configured }) {
-                            Text("Unavailable (\(configured.rawValue))").tag(Optional(configured)).disabled(true)
+                            Text("Unavailable (\(configured.rawValue))").tag(Optional(configured)).selectionDisabled()
                         }
                         ForEach(settings.availableServiceTiers) { item in
                             Text(item.displayName).tag(Optional(item.id))

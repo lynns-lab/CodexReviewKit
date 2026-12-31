@@ -2974,8 +2974,10 @@ struct AppServerClientTests {
         if !resume { #expect(methods.contains("thread/delete")) }
     }
 
-    @Test(arguments: [true, false], [false, true])
-    @MainActor func resumedThreadUsesItsOwnProviderCatalog(offersDaybreak: Bool, apiKey: Bool) async throws {
+    @Test(arguments: [true, false], [.apiKey, .chatGPT, nil] as [CodexReviewBackendModel.Account.Kind?])
+    @MainActor func resumedThreadUsesItsOwnProviderCatalog(
+        offersDaybreak: Bool, account: CodexReviewBackendModel.Account.Kind?
+    ) async throws {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)
         await transport.enqueueRawResponse(Data(#"{"model":"shared","modelProvider":"original"}"#.utf8), for: "thread/resume")
@@ -2986,9 +2988,10 @@ struct AppServerClientTests {
         ))
         func enqueueCatalog(_ model: CodexReviewSettings.ModelCatalogItem) async throws {
             await transport.enqueueRawResponse(Data("""
-            {"config":{"model_provider":"openai","model_providers":{"original":{"capabilities":{"cyber_access_programs":true}}}}}
+            {"config":{"model_provider":"openai","model_providers":{
+              "original":{"requires_openai_auth":true,"capabilities":{"cyber_access_programs":true}}}}}
             """.utf8), for: "config/read")
-            if apiKey, offersDaybreak {
+            if account != .chatGPT, offersDaybreak {
                 await transport.enqueueRawResponse(Data("""
                 {"data":[{"name":"api_key_cyber_access_programs","enabled":false}],"nextCursor":null}
                 """.utf8), for: "experimentalFeature/list")
@@ -3014,7 +3017,7 @@ struct AppServerClientTests {
         })
         let run = CodexReviewBackendModel.Review.Run(
             threadID: "thread", turnID: "prior", reviewThreadID: "thread", model: "shared",
-            providerAccount: apiKey ? .init(provider: "original", kind: .apiKey) : nil
+            providerAccount: account.map { .init(provider: "original", resolution: .confirmed($0)) }
         )
         let handoff = try await makeResolvedRecoveryHandoffForTesting(backend, run: run)
         let resumed = try await backend.resumeReviewRecovery(handoff, request: .init(
@@ -3025,12 +3028,38 @@ struct AppServerClientTests {
         let requests = await transport.recordedRequests()
         let turn = try #require(requests.first { $0.method == "turn/start" })
         let program = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: turn.params).cyberAccessProgram
-        #expect(program == (offersDaybreak && !apiKey ? .daybreakRed : nil))
-        #expect(requests.contains { $0.method == "experimentalFeature/list" } == (offersDaybreak && apiKey))
+        #expect(program == (offersDaybreak && account == .chatGPT ? .daybreakRed : nil))
+        #expect(requests.contains { $0.method == "experimentalFeature/list" } == (offersDaybreak && account != .chatGPT))
         #expect(!requests.contains { $0.method == "account/read" })
         let list = try #require(requests.first { $0.method == "model/list" })
         let query = try #require(JSONSerialization.jsonObject(with: list.params) as? [String: Any])
         #expect(query["modelProvider"] as? String == "original")
+    }
+
+    @Test func standardSelectionDoesNotStartADaybreakOnlyTurn() async throws {
+        let transport = FakeJSONRPCTransport()
+        try await enqueueInitialize(transport)
+        var model = makeModelCatalogItem(model: "required")
+        model.supportedCyberAccessPrograms = [.daybreakRed]
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport), reviewCatalog: { [model] _ in
+            (nil, .init(models: [model]))
+        })
+        try await transport.enqueue(
+            AppServerAPI.Thread.Start.Response(threadID: "thread", model: model.model), for: "thread/start"
+        )
+        try await transport.enqueue(AppServerAPI.Turn.Start.Response(turnID: "turn"), for: "turn/start")
+        try await transport.enqueue(
+            AppServerAPI.Thread.Unsubscribe.Response(status: .unsubscribed), for: "thread/unsubscribe"
+        )
+        await #expect(throws: CodexReviewAPI.Error.self) {
+            _ = try await backend.startReview(.init(
+                jobID: "job", sessionID: "session", request: .init(cwd: "/tmp/project", target: .uncommittedChanges),
+                model: "requested", daybreak: false
+            ), admission: ReviewStartAdmission())
+        }
+        let methods = await transport.recordedRequests().map(\.method)
+        #expect(!methods.contains("turn/start"))
+        #expect(methods.contains("thread/delete"))
     }
 
     @Test func failedAccountRefreshKeepsTheThreadAccountForRecovery() async throws {
@@ -3043,7 +3072,7 @@ struct AppServerClientTests {
         })
         let run = CodexReviewBackendModel.Review.Run(
             threadID: "thread", turnID: "prior", reviewThreadID: "thread", model: "model",
-            providerAccount: .init(provider: "openai", kind: .apiKey)
+            providerAccount: .init(provider: "openai", resolution: .confirmed(.apiKey))
         )
         let handoff = try await makeResolvedRecoveryHandoffForTesting(backend, run: run)
         await transport.enqueueRawResponse(Data(#"{"model":"model","modelProvider":"openai"}"#.utf8), for: "thread/resume")

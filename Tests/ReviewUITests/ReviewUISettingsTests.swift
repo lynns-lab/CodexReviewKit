@@ -89,9 +89,10 @@ struct ReviewUISettingsTests {
     }
 
     @Test func daybreakAndTierChoicesFollowTheEffectiveModel() async throws {
-        let backend = BlockingSettingsBackend(snapshot: makeSettingsSnapshot(
-            model: nil, fallbackModel: "gpt-5.4", serviceTier: nil
-        ))
+        var snapshot = makeSettingsSnapshot(model: nil, fallbackModel: "gpt-5.4", serviceTier: nil)
+        let red = try #require(snapshot.models.firstIndex { $0.model == "gpt-5.3-codex" })
+        snapshot.models[red].supportedCyberAccessPrograms = [.daybreakRed]
+        let backend = BlockingSettingsBackend(snapshot: snapshot)
         let store = CodexReviewStore.makeTestingStore(backend: backend)
         let settings = store.settings
         let status = StatusView(store: store)
@@ -119,6 +120,12 @@ struct ReviewUISettingsTests {
         await store.updateSettingsDaybreak(false)
         await store.refreshSettings()
         #expect(settings.effectiveCyberAccessProgram == .standard)
+        await store.updateSettingsModel("gpt-5.3-codex")
+        let requiredMenu = NSHostingMenu(rootView: status.daybreakPicker)
+        requiredMenu.update()
+        let unavailable = try #require(requiredMenu.items.first { $0.title == "Standard (Unavailable)" })
+        #expect(unavailable.state == .on)
+        #expect(!unavailable.isEnabled)
         await store.updateSettingsDaybreak(nil)
         #expect(settings.effectiveCyberAccessProgram == nil)
         #expect(backend.daybreakUpdateCalls == [true, false, nil])

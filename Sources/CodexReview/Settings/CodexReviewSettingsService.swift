@@ -255,22 +255,25 @@ package final class CodexReviewSettingsService {
     package final class ReviewSelection {
         private var configuredModel: String?
         private(set) var daybreak: Bool?
-        private var isPending = true
-        var usesCatalogDefault: Bool { !isPending && configuredModel == nil }
-        var needsModelCatalog: Bool { isPending || usesCatalogDefault || daybreak != nil }
+        private var pendingModel: Bool
+        private var pendingDaybreak: Bool
+        var usesCatalogDefault: Bool { !pendingModel && configuredModel == nil }
+        var needsModelCatalog: Bool { configuredModel == nil || pendingDaybreak || daybreak != nil }
 
-        fileprivate init(knownModel: String?) {
-            configuredModel = knownModel
-        }
-
-        fileprivate init(snapshot: CodexReviewSettings.Snapshot) {
-            resolve(snapshot)
+        fileprivate init(
+            snapshot: CodexReviewSettings.Snapshot, pendingModel: Bool = false, pendingDaybreak: Bool = false
+        ) {
+            self.pendingModel = pendingModel
+            self.pendingDaybreak = pendingDaybreak
+            configuredModel = pendingModel ? nil : snapshot.configuredModel
+            daybreak = pendingDaybreak ? nil : snapshot.daybreak
         }
 
         fileprivate func resolve(_ snapshot: CodexReviewSettings.Snapshot) {
-            configuredModel = snapshot.configuredModel
-            daybreak = snapshot.daybreak
-            isPending = false
+            if pendingModel { configuredModel = snapshot.configuredModel }
+            if pendingDaybreak { daybreak = snapshot.daybreak }
+            pendingModel = false
+            pendingDaybreak = false
         }
 
         // Explicit selections belong to the accepted job. The catalog default
@@ -284,9 +287,10 @@ package final class CodexReviewSettingsService {
     // another edit is queued before they start running.
     private var pendingReviewSelection: ReviewSelection?
 
-    package func beginReviewSettingsReadback(resolvingModel: Bool) {
-        let snapshot = backend.currentSettingsSnapshot
-        pendingReviewSelection = ReviewSelection(knownModel: resolvingModel ? nil : snapshot.model ?? snapshot.fallbackModel)
+    package func beginReviewSettingsReadback(model: Bool, daybreak: Bool) {
+        pendingReviewSelection = ReviewSelection(
+            snapshot: backend.currentSettingsSnapshot, pendingModel: model, pendingDaybreak: daybreak
+        )
     }
 
     package func finishReviewSettingsReadback() {

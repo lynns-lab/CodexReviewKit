@@ -158,11 +158,11 @@ struct Start: Equatable, Sendable {
 package extension CodexReviewBackendModel.Review {
 struct ProviderAccount: Codable, Equatable, Sendable {
     package let provider: String
-    package let kind: CodexReviewBackendModel.Account.Kind?
+    package let resolution: CodexReviewSettings.Snapshot.CatalogAccount
 
-    package init(provider: String, kind: CodexReviewBackendModel.Account.Kind?) {
+    package init(provider: String, resolution: CodexReviewSettings.Snapshot.CatalogAccount) {
         self.provider = provider
-        self.kind = kind
+        self.resolution = resolution
     }
 }
 

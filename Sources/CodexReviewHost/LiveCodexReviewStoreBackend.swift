@@ -1413,7 +1413,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             let readsModel = uncertain.contains { if case .model = $0 { true } else { false } }
             let readsDaybreak = uncertain.contains { if case .daybreak = $0 { true } else { false } }
             let service = readsModel || readsDaybreak ? attachedStore?.settingsService : nil
-            service?.beginReviewSettingsReadback(resolvingModel: readsModel)
+            service?.beginReviewSettingsReadback(model: readsModel, daybreak: readsDaybreak)
             defer { service?.finishReviewSettingsReadback() }
             _ = try await refreshSettings()
         }

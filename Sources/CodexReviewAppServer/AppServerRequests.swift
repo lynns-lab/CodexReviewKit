@@ -737,11 +737,11 @@ struct Snapshot: Codable, Equatable, Sendable {
     }
 
     func authentication(for provider: String) -> CodexReviewSettings.Snapshot.ProviderAuthentication {
-        guard let configured = modelProviders?[provider] else { return .unspecified }
-        if configured.auth != nil || configured.envKey != nil || configured.bearerToken != nil {
+        let configured = modelProviders?[provider]
+        if configured?.auth != nil || configured?.envKey != nil || configured?.bearerToken != nil {
             return .providerCredentials
         }
-        return configured.requiresOpenAIAuth == true ? .openAI : .unspecified
+        return (configured?.requiresOpenAIAuth ?? (provider == "openai")) ? .openAI : .unspecified
     }
 
     package struct Features: Codable, Equatable, Sendable {

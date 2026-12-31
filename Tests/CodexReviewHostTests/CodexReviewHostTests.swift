@@ -267,8 +267,15 @@ struct CodexReviewHostTests {
         let readback = AsyncGate()
         await transport.holdNext(method: "config/read", gate: readback)
         await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
-        try await transport.enqueue(AppServerAPI.Config.Read.Response(config: initial), for: "config/read")
-        try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+        var changed = initial
+        changed.reviewModel = "other"
+        let other = CodexReviewSettings.ModelCatalogItem(
+            id: "other", model: "other", displayName: "Other", hidden: false,
+            supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: [],
+            supportedCyberAccessPrograms: [.standard, .daybreakRed]
+        )
+        try await transport.enqueue(AppServerAPI.Config.Read.Response(config: changed), for: "config/read")
+        try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model, other]), for: "model/list")
         let clear = Task { await store.updateSettingsDaybreak(nil) }
         await transport.waitForActiveRequests(method: "config/read")
         try await enqueueLiveRouteReviewStartResponses(
@@ -281,10 +288,12 @@ struct CodexReviewHostTests {
         #expect(inherited.core.lifecycle.status == .queued)
         await readback.open()
         await clear.value
-        #expect(store.settings.effectiveCyberAccessProgram == .daybreakBlue)
+        #expect(store.settings.effectiveCyberAccessProgram == .daybreakRed)
         try #require(await StoreSnapshotProbe(store: store).waitUntil {
             $0.job(inherited.jobID)?.activeRun?.turnID == "inherited-turn"
         } != nil)
+        let inheritedStart = try #require(await transport.recordedRequests().last { $0.method == "thread/start" })
+        #expect(try JSONDecoder().decode(AppServerAPI.Thread.Start.Params.self, from: inheritedStart.params).model == "review-model")
         let inheritedTurn = try #require(await transport.recordedRequests().last { $0.method == "turn/start" })
         let inheritedParams = try JSONDecoder().decode(AppServerAPI.Turn.Start.Params.self, from: inheritedTurn.params)
         #expect(inheritedParams.cyberAccessProgram == .daybreakBlue)
@@ -618,7 +627,10 @@ struct CodexReviewHostTests {
         await transport.holdNext(method: "config/read", gate: gate)
         let status = clearOverride ? "ok" : "okOverridden"
         await transport.enqueueRawResponse(Data(#"{"status":"\#(status)"}"#.utf8), for: "config/batchWrite")
-        await enqueueSignedInModelCatalog(transport)
+        try await transport.enqueue(
+            AppServerAPI.Config.Read.Response(config: .init(reviewModel: model.model, daybreak: false)), for: "config/read"
+        )
+        try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
         let update = Task {
             if clearOverride { await store.clearSettingsModelOverride() }
             else { await store.updateSettingsModel(model.model) }
