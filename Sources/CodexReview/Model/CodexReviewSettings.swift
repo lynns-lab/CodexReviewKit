@@ -11,6 +11,13 @@ package enum CodexReviewSettings {
         case reasoningEffort(ReasoningEffort?)
         case serviceTier(ServiceTier?)
         case daybreak(Bool?)
+
+        package var removesOverride: Bool {
+            switch self {
+            case .model(nil), .reasoningEffort(nil), .serviceTier(nil), .daybreak(nil): true
+            default: false
+            }
+        }
     }
 
     package enum CyberAccessProgram: String, Codable, Sendable {

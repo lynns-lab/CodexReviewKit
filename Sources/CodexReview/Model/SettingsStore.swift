@@ -127,7 +127,13 @@ package final class SettingsStore {
         guard let effectiveModel,
               let selectedModel = catalog.first(where: { $0.model == effectiveModel })
         else {
-            return selection
+            // A choice from a previous catalog may outlive its model. Keep
+            // explicit resets and the global Daybreak preference independent.
+            guard revalidate, let baseline else { return selection }
+            var result = selection
+            if selection.reasoningEffort != nil { result.reasoningEffort = baseline.reasoningEffort }
+            if selection.serviceTier != nil { result.serviceTier = baseline.serviceTier }
+            return result
         }
 
         var result = selection

@@ -56,7 +56,8 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         #expect(await backend.recordedCommands().filter(\.isSettingsWrite).count == 1)
     }
 
-    @Test func editsQueuedDuringAModelWriteUseTheNewModelsOptions() async throws {
+    @Test(arguments: [false, true])
+    func editsQueuedDuringAModelWriteUseTheNewModelsOptions(modelRemoved: Bool) async throws {
         let initial = settingsSnapshot(model: "original", models: [
             model("original", reasoning: [.high], tiers: [.fast]),
             model("next", reasoning: [.medium], tiers: []),
@@ -70,6 +71,9 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         await store.updateSettingsReasoningEffort(.high)
         await store.updateSettingsServiceTier(.fast)
         await store.updateSettingsDaybreak(true)
+        if modelRemoved {
+            await backend.setSettingsSnapshot(settingsSnapshot(model: "original"))
+        }
         await gate.open()
         await change.value
 

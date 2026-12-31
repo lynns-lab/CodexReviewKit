@@ -247,7 +247,8 @@ package final class CodexReviewSettingsService {
     private var runtimeCommitOperation: RuntimeCommitOperation?
 
     var confirmedReviewSettings: (model: String?, daybreak: Bool?) {
-        (lastPersistedSelection.model ?? settingsStore?.fallbackModel, lastPersistedSelection.daybreak)
+        let snapshot = backend.currentSettingsSnapshot
+        return (snapshot.model ?? snapshot.fallbackModel, snapshot.daybreak)
     }
 
     package var runtimeCutoverStatus: RuntimeCutoverStatus {
@@ -612,7 +613,8 @@ package final class CodexReviewSettingsService {
         queuedIntents.append(.init(
             epoch: epoch,
             intent: intent,
-            requiresCatalogRevalidation: cutoverPhase.status != .active || processingEpoch != nil,
+            requiresCatalogRevalidation: cutoverPhase.status != .active
+                || (processingEpoch != nil && settingsStore.effectiveModelItem != nil),
             receipt: receipt
         ))
 
@@ -717,17 +719,17 @@ package final class CodexReviewSettingsService {
 
         // Model changes and their dependent overrides are atomic. For independent
         // edits, each readback determines the options available to the next write.
-        if intents.contains(where: { if case .model = $0.intent { true } else { false } }) {
-            return await persistSelectionBatch(intents, to: settingsStore)
+        let options = [
+            intents.last { if case .reasoningEffort = $0.intent { true } else { false } },
+            intents.last { if case .serviceTier = $0.intent { true } else { false } },
+            intents.last { if case .daybreak = $0.intent { true } else { false } },
+        ].compactMap { $0 }
+        if let model = intents.last(where: { if case .model = $0.intent { true } else { false } }) {
+            return await persistSelectionBatch([model] + options, to: settingsStore)
         }
-        let batches = [
-            intents.filter { if case .reasoningEffort = $0.intent { true } else { false } },
-            intents.filter { if case .serviceTier = $0.intent { true } else { false } },
-            intents.filter { if case .daybreak = $0.intent { true } else { false } },
-        ]
         var failures: [any Error] = []
-        for batch in batches where !batch.isEmpty {
-            if let error = await persistSelectionBatch(batch, to: settingsStore) {
+        for option in options {
+            if let error = await persistSelectionBatch([option], to: settingsStore) {
                 failures.append(error)
             }
         }

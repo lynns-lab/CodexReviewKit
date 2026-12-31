@@ -429,7 +429,8 @@ struct CodexReviewHostTests {
             supportedCyberAccessPrograms: [.standard, .daybreakBlue]
         )
         try await enqueueRuntimeStartResponses(
-            transport, accountEmail: "review@example.com", config: .init(model: "next", daybreak: false), models: [model]
+            transport, accountEmail: "review@example.com",
+            config: .init(model: "next", serviceTier: "default", daybreak: false), models: [model]
         )
         let store = CodexReviewStore.makeLiveStoreForTesting(
             environment: ["HOME": home.path],
@@ -462,6 +463,8 @@ struct CodexReviewHostTests {
         let modelWrite = Task { await store.updateSettingsModel("next") }
         await transport.waitForActiveRequests(method: "config/batchWrite")
         await store.updateSettingsReasoningEffort(.high)
+        await store.updateSettingsServiceTier(nil)
+        await store.updateSettingsServiceTier(.flex)
         await gate.open()
         if catalogRecovers {
             await transport.waitForActiveRequests(method: "model/list")
@@ -475,6 +478,7 @@ struct CodexReviewHostTests {
         #expect(await transport.recordedRequests().count { $0.method == "config/batchWrite" } == 2)
         #expect(store.settings.selectedReasoningEffort == nil)
         #expect((store.settings.lastErrorMessage == nil) == catalogRecovers)
+        if !catalogRecovers { #expect(store.settings.selectedServiceTier == .normal) }
         #expect(store.settings.selectedModel == "next")
         #expect(store.settings.effectiveCyberAccessProgram == (catalogRecovers ? .standard : nil))
         await store.stop()
@@ -541,6 +545,7 @@ struct CodexReviewHostTests {
             sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
         )
         #expect(review.core.lifecycle.status == .queued)
+        #expect(review.core.run.model == "second")
         _ = try await store.cancelReview(jobID: review.jobID, sessionID: "client")
         await store.updateSettingsReasoningEffort(.high)
         await store.updateSettingsServiceTier(.fast)
@@ -567,7 +572,17 @@ struct CodexReviewHostTests {
         await store.start()
         await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
         await enqueueSignedInModelCatalog(transport, program: "daybreakRed")
-        await store.updateSettingsModel("gpt-5")
+        let modelRead = AsyncGate()
+        await transport.holdNext(method: "model/list", gate: modelRead)
+        let select = Task { await store.updateSettingsModel("gpt-5") }
+        await transport.waitForActiveRequests(method: "model/list")
+        let accepted = try await store.startReview(
+            sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
+        )
+        #expect(accepted.core.run.model == "gpt-5")
+        _ = try await store.cancelReview(jobID: accepted.jobID, sessionID: "client")
+        await modelRead.open()
+        await select.value
         try #require(await waitUntil(timeout: .seconds(2)) {
             store.settings.effectiveCyberAccessProgram == .daybreakRed
         })

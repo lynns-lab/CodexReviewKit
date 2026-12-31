@@ -1357,18 +1357,17 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 } else {
                     accountKind = attachedStore?.auth.selectedAccount?.kind
                 }
-                let snapshot = try await appServerBackend.readSettings(for: accountKind)
+                let snapshot = try await appServerBackend.readSettings(for: accountKind) { [self] configuration in
+                    guard catalogRead == .reading else { return }
+                    currentSettingsSnapshot = configuration
+                    currentSettingsSnapshot.catalogState = .invalidated
+                }
                 if catalogRead == .reading {
                     currentSettingsSnapshot = snapshot
                     return snapshot
                 }
             } catch {
                 if catalogRead == .reading {
-                    if let failure = error as? AppServerCodexReviewBackend.ModelCatalogReadFailure {
-                        currentSettingsSnapshot = failure.settings
-                        currentSettingsSnapshot.catalogState = .failed(failure.cause.localizedDescription)
-                        throw failure.cause
-                    }
                     if currentSettingsSnapshot.models.isEmpty {
                         currentSettingsSnapshot.catalogState = .failed(error.localizedDescription)
                     }
@@ -1393,13 +1392,14 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         }
         let status = try await appServerBackend.applySettings(edits)
         if status == .applied {
-            currentSettingsSnapshot.apply(edits)
+            // A deletion can expose a lower-priority value even when Codex reports "ok".
+            currentSettingsSnapshot.apply(edits.filter { !$0.removesOverride })
         }
         // Older servers do not notify clients when model eligibility changes.
         if changesModel {
             currentSettingsSnapshot.models.removeAll()
         }
-        if changesModel || status == .requiresRefresh {
+        if changesModel || status == .requiresRefresh || edits.contains(where: \.removesOverride) {
             _ = try await refreshSettings()
         }
     }

@@ -362,15 +362,15 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         )
     }
 
-    package struct ModelCatalogReadFailure: LocalizedError {
-        package let settings: CodexReviewSettings.Snapshot
-        package let cause: any Error
-
-        package var errorDescription: String? { cause.localizedDescription }
+    package func readSettings(
+        for accountKind: CodexReviewBackendModel.Account.Kind? = nil
+    ) async throws -> CodexReviewSettings.Snapshot {
+        try await readSettings(for: accountKind, onConfiguration: nil)
     }
 
     package func readSettings(
-        for accountKind: CodexReviewBackendModel.Account.Kind? = nil
+        for accountKind: CodexReviewBackendModel.Account.Kind?,
+        onConfiguration: (@MainActor @Sendable (CodexReviewSettings.Snapshot) -> Void)?
     ) async throws -> CodexReviewSettings.Snapshot {
         _ = try await client.initialize()
         let config = try await client.send(AppServerAPI.Config.Read.Request()).config
@@ -381,11 +381,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             serviceTier: config.serviceTier.map(CodexReviewSettings.ServiceTier.init(rawValue:)),
             daybreak: config.daybreak
         )
-        do {
-            settings.models = try await readAvailableModels(for: accountKind, features: config.features)
-        } catch {
-            throw ModelCatalogReadFailure(settings: settings, cause: error)
-        }
+        await onConfiguration?(settings)
+        settings.models = try await readAvailableModels(for: accountKind, features: config.features)
         settings.fallbackModel = settings.fallbackModel ?? settings.models.first(where: \.isDefault)?.model
         return settings
     }
@@ -433,11 +430,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         let response = try await client.send(AppServerAPI.Config.BatchWrite.Request(
             params: .init(edits: changes)
         ))
-        // A deletion can expose a lower-priority value even when Codex reports "ok".
-        guard response.status == "ok", !changes.contains(where: { $0.value == .null }) else {
-            return .requiresRefresh
-        }
-        return .applied
+        return response.status == "ok" ? .applied : .requiresRefresh
     }
 
     package func readAuth() async throws -> CodexReviewBackendModel.Account.Snapshot? {
