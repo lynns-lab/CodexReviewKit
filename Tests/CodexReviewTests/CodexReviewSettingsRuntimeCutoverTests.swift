@@ -36,6 +36,26 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         #expect(store.settings.selectedServiceTier == .fast)
     }
 
+    @Test func rejectedModelChangeKeepsValidOverridesWhenPendingChoicesAreUnsupported() async {
+        let initial = settingsSnapshot(
+            model: "original", reasoningEffort: .medium, serviceTier: .flex,
+            models: [model("original", reasoning: [.medium], tiers: [.flex]), model("next", reasoning: [.high], tiers: [.fast])]
+        )
+        let backend = FakeCodexReviewBackend(settings: initial)
+        let store = makeStore(initial: initial, backend: backend)
+        let gate = AsyncGate()
+        await backend.holdNextSettingsUpdate(with: gate)
+        await backend.failNextSettingsUpdate(message: "Model write rejected.")
+        let change = Task { await store.updateSettingsModel("next") }
+        await backend.waitForSettingsUpdate()
+        await store.updateSettingsReasoningEffort(.high)
+        await store.updateSettingsServiceTier(.fast)
+        await gate.open()
+        await change.value
+        #expect(await backend.settingsSnapshot() == initial)
+        #expect(await backend.recordedCommands().filter(\.isSettingsWrite).count == 1)
+    }
+
     @Test func editsQueuedDuringAModelWriteUseTheNewModelsOptions() async throws {
         let initial = settingsSnapshot(model: "original", models: [
             model("original", reasoning: [.high], tiers: [.fast]),

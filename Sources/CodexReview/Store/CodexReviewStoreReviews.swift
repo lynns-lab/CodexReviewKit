@@ -105,12 +105,13 @@ extension CodexReviewStore {
         }
 
         let validatedRequest = try request.validated()
+        let reviewSettings = settingsService.confirmedReviewSettings
         let receipt = try makeHistoryStartReceipt(
             sessionID: sessionID,
             request: validatedRequest,
+            model: reviewSettings.model,
             workAdmission: workAdmission
         )
-        let daybreak = settingsService.confirmedDaybreak
         defer {
             finishHistoryStartReceipt(receipt)
             scheduleQueuedReviewStarts()
@@ -159,7 +160,7 @@ extension CodexReviewStore {
             ordinal: receipt.ordinal,
             request: validatedRequest,
             model: started.model,
-            daybreak: daybreak,
+            daybreak: reviewSettings.daybreak,
             admission: admission
         )
         queuedReviewStarts[jobID] = queued

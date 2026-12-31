@@ -349,11 +349,15 @@ struct CodexReviewHostTests {
         await transport.holdNext(method: "config/batchWrite", gate: gate)
         await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
         await transport.enqueueFailure(.responseError(code: -32603, message: "Read failed"), for: "config/read")
+        let superseded = AsyncGate()
         if catalogRecovers {
-            try await transport.enqueue(
-                AppServerAPI.Config.Read.Response(config: .init(reviewModel: "next", daybreak: false)), for: "config/read"
-            )
-            try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+            await transport.holdNext(method: "model/list", gate: superseded)
+            for _ in 0..<2 {
+                try await transport.enqueue(
+                    AppServerAPI.Config.Read.Response(config: .init(reviewModel: "next", daybreak: false)), for: "config/read"
+                )
+                try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+            }
         } else {
             await transport.enqueueFailure(.responseError(code: -32603, message: "Still unavailable"), for: "config/read")
         }
@@ -361,6 +365,14 @@ struct CodexReviewHostTests {
         await transport.waitForActiveRequests(method: "config/batchWrite")
         await store.updateSettingsReasoningEffort(.high)
         await gate.open()
+        if catalogRecovers {
+            await transport.waitForActiveRequests(method: "model/list")
+            let changed = try await transport.emitServerNotification(
+                method: "model/list/changed", params: ["modelProvider": "openai"]
+            )
+            await store.waitForLiveAuthNotificationCompletionForTesting(changed)
+            await superseded.open()
+        }
         await modelWrite.value
         #expect(await transport.recordedRequests().count { $0.method == "config/batchWrite" } == 2)
         #expect(store.settings.selectedReasoningEffort == nil)

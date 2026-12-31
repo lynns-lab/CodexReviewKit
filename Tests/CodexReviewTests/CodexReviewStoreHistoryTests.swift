@@ -693,12 +693,18 @@ struct CodexReviewStoreHistoryTests {
             startedWriteEntered: entered,
             startedWriteRelease: release
         )
-        let backend = FakeCodexReviewBackend()
+        let backend = FakeCodexReviewBackend(settings: .init(fallbackModel: "confirmed", daybreak: true))
         let store = makeStore(
             history: history,
             backend: backend,
             idGenerator: .init(next: { "job-1" })
         )
+        await store.refreshSettings()
+        let pendingWrite = AsyncGate()
+        await backend.holdNextSettingsUpdate(with: pendingWrite)
+        let edit = Task { await store.updateSettingsModel("pending") }
+        await backend.waitForSettingsUpdate()
+        await store.updateSettingsDaybreak(false)
         let start = Task { @MainActor in
             try await store.startReview(
                 sessionID: "session-1",
@@ -709,6 +715,9 @@ struct CodexReviewStoreHistoryTests {
         try await entered.wait(timeout: .seconds(2), operation: "history persistence operation")
         let startReceipt = try #require(store.historyStartReceipts["job-1"])
         let capturedModel = startReceipt.started.model
+        #expect(capturedModel == "confirmed")
+        await pendingWrite.open()
+        await edit.value
         await store.updateSettingsModel("changed-model")
         await release.open()
         let running = try await start.value
@@ -721,6 +730,7 @@ struct CodexReviewStoreHistoryTests {
             return nil
         }
         #expect(dispatchedRequests.map(\.model) == [capturedModel])
+        #expect(dispatchedRequests.first?.daybreak == true)
 
         await backend.yield(.completedReview(summary: "Done", text: "No findings."))
         _ = try await store.awaitReview(

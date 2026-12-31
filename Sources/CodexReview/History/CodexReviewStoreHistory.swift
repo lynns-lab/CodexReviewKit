@@ -68,6 +68,7 @@ extension CodexReviewStore {
     package func makeHistoryStartReceipt(
         sessionID: String,
         request: CodexReviewAPI.Start.Request,
+        model: String?,
         workAdmission: ReviewStoreWorkRegistry.Admission
     ) throws -> HistoryStartReceipt {
         guard nextHistoryStartOrdinal < UInt64.max else {
@@ -75,7 +76,6 @@ extension CodexReviewStore {
         }
         nextHistoryStartOrdinal += 1
         let id = idGenerator.next()
-        let model = settings.effectiveModel
         let workspaceSortOrder = historyWorkspaceSortOrder(cwd: request.cwd)
             ?? nextHistoryWorkspaceSortOrder()
         let record = try AcceptedReviewRecord(

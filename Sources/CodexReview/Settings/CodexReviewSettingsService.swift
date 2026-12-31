@@ -246,7 +246,9 @@ package final class CodexReviewSettingsService {
     private var epochDrainWaiters: [UInt64: [CheckedContinuation<Void, Never>]] = [:]
     private var runtimeCommitOperation: RuntimeCommitOperation?
 
-    package var confirmedDaybreak: Bool? { lastPersistedSelection.daybreak }
+    var confirmedReviewSettings: (model: String?, daybreak: Bool?) {
+        (lastPersistedSelection.model ?? settingsStore?.fallbackModel, lastPersistedSelection.daybreak)
+    }
 
     package var runtimeCutoverStatus: RuntimeCutoverStatus {
         cutoverPhase.status
@@ -807,12 +809,23 @@ package final class CodexReviewSettingsService {
         // A model change affects both overrides. Deferred edits to individual
         // options must leave other persisted preferences intact.
         let modelChanged = selection.model != baseline.model
-        return settingsStore.normalizeSelection(
+        var result = settingsStore.normalizeSelection(
             selection,
             catalog: settingsStore.models,
             validateReasoningEffort: modelChanged || (revalidate && selection.reasoningEffort != baseline.reasoningEffort),
             validateServiceTier: modelChanged || (revalidate && selection.serviceTier != baseline.serviceTier)
         )
+        // If the intended switch was rejected, an unsupported queued choice
+        // is not a request to remove the original model's override.
+        if !modelChanged, revalidate, cutoverPhase.status == .active || cutoverPhase.status == .draining {
+            if selection.reasoningEffort != nil, result.reasoningEffort == nil {
+                result.reasoningEffort = baseline.reasoningEffort
+            }
+            if selection.serviceTier != nil, result.serviceTier == nil {
+                result.serviceTier = baseline.serviceTier
+            }
+        }
+        return result
     }
 
     private func takeQueuedRefreshIntents(for epoch: UInt64) -> [QueuedIntent] {

@@ -733,7 +733,10 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     )] = []
     private var authNotificationTask: Task<Void, Never>?
     private(set) var currentSettingsSnapshot = CodexReviewSettings.Snapshot()
-    private var modelCatalogRevision = UUID()
+    private enum CatalogRead {
+        case idle, reading, invalidated
+    }
+    private var catalogRead: CatalogRead = .idle
     private let codexHomeURL: URL
     private let mcpHTTPServerConfiguration: CodexReviewMCPHTTPServer.Configuration
     private let nativeAuthenticationConfiguration: CodexReviewNativeAuthentication.Configuration?
@@ -1322,14 +1325,14 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     func waitUntilStopped() async {}
 
     private func invalidateModelCatalog(errorMessage: String? = nil) {
-        modelCatalogRevision = UUID()
         currentSettingsSnapshot.models.removeAll()
         currentSettingsSnapshot.modelCatalogErrorMessage = errorMessage
-        if let errorMessage {
-            attachedStore?.settings.invalidateModelCatalog(errorMessage: errorMessage)
-        } else {
+        if catalogRead == .idle, errorMessage == nil {
             attachedStore?.requestModelCatalogRefresh()
+            return
         }
+        if catalogRead != .idle { catalogRead = .invalidated }
+        attachedStore?.settings.invalidateModelCatalog(errorMessage: errorMessage)
     }
 
     func refreshSettings() async throws -> CodexReviewSettings.Snapshot {
@@ -1338,34 +1341,40 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         }
         let refresh = attachedStore?.beginModelCatalogRefresh()
         defer {
+            catalogRead = .idle
             if let refresh { attachedStore?.finishModelCatalogRefresh(refresh) }
         }
-        let revision = modelCatalogRevision
-        do {
-            let accountKind: CodexReviewBackendModel.Account.Kind?
-            if !acceptsRuntimeRequests {
-                accountKind = activeRuntimeHandle.snapshot.account?.kind
-            } else if case .failed = attachedStore?.auth.phase {
-                accountKind = try await appServerBackend.readAuth()?.kind
-            } else {
-                accountKind = attachedStore?.auth.selectedAccount?.kind
-            }
-            let snapshot = try await appServerBackend.readSettings(for: accountKind)
-            if revision == modelCatalogRevision {
-                currentSettingsSnapshot = snapshot
-            }
-        } catch {
-            if revision == modelCatalogRevision {
-                if currentSettingsSnapshot.models.isEmpty {
-                    currentSettingsSnapshot.modelCatalogErrorMessage = error.localizedDescription
+        // Settings reads are serialized. A notification during this read must be
+        // consumed here, before the caller validates any dependent edits.
+        while true {
+            catalogRead = .reading
+            do {
+                let accountKind: CodexReviewBackendModel.Account.Kind?
+                if !acceptsRuntimeRequests {
+                    accountKind = activeRuntimeHandle.snapshot.account?.kind
+                } else if case .failed = attachedStore?.auth.phase {
+                    accountKind = try await appServerBackend.readAuth()?.kind
+                } else {
+                    accountKind = attachedStore?.auth.selectedAccount?.kind
                 }
-                throw error
+                let snapshot = try await appServerBackend.readSettings(for: accountKind)
+                if catalogRead == .reading {
+                    currentSettingsSnapshot = snapshot
+                    return snapshot
+                }
+            } catch {
+                if catalogRead == .reading {
+                    if currentSettingsSnapshot.models.isEmpty {
+                        currentSettingsSnapshot.modelCatalogErrorMessage = error.localizedDescription
+                    }
+                    throw error
+                }
             }
+            if let message = currentSettingsSnapshot.modelCatalogErrorMessage {
+                throw CodexReviewAPI.Error.io(message)
+            }
+            try Task.checkCancellation()
         }
-        if let message = currentSettingsSnapshot.modelCatalogErrorMessage {
-            throw CodexReviewAPI.Error.io(message)
-        }
-        return currentSettingsSnapshot
     }
 
     func updateSettings(_ edits: [CodexReviewSettings.Edit]) async throws {
