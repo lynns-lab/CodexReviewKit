@@ -1535,7 +1535,14 @@ struct CodexReviewStoreCommandTests {
             reviewThreadID: "review-thread-1",
             model: "gpt-5"
         )
-        let backend = FakeCodexReviewBackend(nextRun: initialRun)
+        var model = CodexReviewSettings.ModelCatalogItem(
+            id: "gpt-5", model: "gpt-5", displayName: "GPT-5", hidden: false,
+            supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: [],
+            supportedCyberAccessPrograms: [.standard, .daybreakBlue]
+        )
+        let backend = FakeCodexReviewBackend(
+            settings: .init(model: model.model, daybreak: true, models: [model]), nextRun: initialRun
+        )
         await backend.setNextRecoveredRun(recoveredRun)
         let storeBackend = TestingCodexReviewStoreBackend(reviewBackend: backend)
         let sleepStarted = AsyncGate()
@@ -1578,8 +1585,15 @@ struct CodexReviewStoreCommandTests {
                 if case .interruptReviewAdmission = $0 { true } else { false }
             } == false)
 
+            model.supportedCyberAccessPrograms = [.standard, .daybreakRed]
+            await backend.setSettingsSnapshot(.init(model: model.model, daybreak: false, models: [model]))
+            await store.refreshSettings()
             await sleepRelease.open()
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
+            #expect(await backend.recordedCommands().contains { command in
+                guard case .resumeReviewRecoveryHandoff(_, let request) = command else { return false }
+                return request.cyberAccessProgram == .daybreakRed
+            })
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
             await backend.yield(
                 .completedReview(summary: "Succeeded.", text: "recovered review"),

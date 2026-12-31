@@ -3535,6 +3535,10 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         {
             return
         }
+        let refresh = attachedStore?.beginModelCatalogRefresh()
+        defer {
+            if let refresh { attachedStore?.finishModelCatalogRefresh(refresh) }
+        }
         do {
             let snapshot = try await backend.readAuth()
             guard activeRuntimeHandle === expectedRuntimeHandle,
@@ -3552,11 +3556,6 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 from: snapshot,
                 persistedAccounts: auth.persistedAccounts
             )
-            let changesAccount = preparedAccount?.account.accountKey != auth.selectedAccount?.accountKey
-            let refresh = changesAccount ? attachedStore?.beginModelCatalogRefresh() : nil
-            defer {
-                if let refresh { attachedStore?.finishModelCatalogRefresh(refresh) }
-            }
             var accountForCommit = preparedAccount
             if let preparedAccount,
                preparedAccount.account.capabilities.supportsRateLimitRefresh

@@ -225,13 +225,19 @@ struct CodexReviewHostTests {
 
         await store.start()
         store.suspendReviewStarts()
+        let writeGate = AsyncGate()
+        await transport.holdNext(method: "config/batchWrite", gate: writeGate)
+        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
+        let update = Task { await store.updateSettingsDaybreak(false) }
+        await transport.waitForActiveRequests(method: "config/batchWrite")
+        #expect(store.settings.effectiveCyberAccessProgram == .standard)
         try await enqueueLiveRouteReviewStartResponses(transport, threadID: "first-thread", turnID: "first-turn")
         try await enqueueReviewCleanupResponses(transport)
         let review = try await store.startReview(
             sessionID: "client", request: .init(cwd: home.path, target: .uncommittedChanges), waitTimeout: .zero
         )
-        await transport.enqueueRawResponse(Data(#"{"status":"ok"}"#.utf8), for: "config/batchWrite")
-        await store.updateSettingsDaybreak(false)
+        await writeGate.open()
+        await update.value
         #expect(store.settings.effectiveCyberAccessProgram == .standard)
         let preference = try #require(await transport.recordedRequests().first { $0.method == "config/batchWrite" })
         let preferenceParams = try #require(JSONSerialization.jsonObject(with: preference.params) as? [String: Any])
@@ -438,6 +444,8 @@ struct CodexReviewHostTests {
         await enqueueSignedInModelCatalog(transport)
         let rateLimits = AsyncGate()
         await transport.holdNext(method: "account/rateLimits/read", gate: rateLimits)
+        let account = AsyncGate()
+        await transport.holdNext(method: "account/read", gate: account)
         try await transport.enqueue(
             AppServerAPI.Account.Read.Response(account: .chatGPT(email: "other@example.com", planType: "pro")),
             for: "account/read"
@@ -449,6 +457,9 @@ struct CodexReviewHostTests {
         let change = try await transport.emitServerNotification(
             method: "account/updated", params: EmptyResponse()
         )
+        await transport.waitForActiveRequests(method: "account/read")
+        #expect(store.isRefreshingModelCatalog)
+        await account.open()
         await transport.waitForActiveRequests(method: "account/rateLimits/read")
         #expect(store.isRefreshingModelCatalog)
         let cancelled = try await store.startReview(
@@ -7097,7 +7108,9 @@ private func enqueueRuntimeStartResponses(
 }
 
 private func enqueueSignedInModelCatalog(_ transport: FakeJSONRPCTransport, program: String = "daybreakBlue") async {
-    await transport.enqueueRawResponse(Data(#"{"config":{"review_model":"gpt-5","daybreak":true}}"#.utf8), for: "config/read")
+    await transport.enqueueRawResponse(Data("""
+    {"config":{"review_model":"gpt-5","daybreak":true,"features":{"api_key_cyber_access_programs":true}}}
+    """.utf8), for: "config/read")
     await transport.enqueueRawResponse(Data("""
     {"data": [{
         "id": "gpt-5", "model": "gpt-5", "displayName": "GPT-5", "hidden": false,

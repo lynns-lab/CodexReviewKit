@@ -1868,6 +1868,21 @@ struct AppServerClientTests {
         #expect(settings.models.first?.isDefault == true)
     }
 
+    @Test func apiKeyCatalogNeedsForwardingSupportToRequestPrograms() async throws {
+        let transport = FakeJSONRPCTransport()
+        try await enqueueInitialize(transport)
+        var model = makeModelCatalogItem(model: "model", isDefault: true)
+        model.supportedCyberAccessPrograms = [.standard, .daybreakBlue]
+        try await transport.enqueue(AppServerAPI.Config.Read.Response(config: .init(daybreak: true)), for: "config/read")
+        try await transport.enqueue(AppServerAPI.Model.List.Response(data: [model]), for: "model/list")
+        await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        let backend = AppServerCodexReviewBackend(client: .init(transport: transport))
+
+        let settings = try await backend.readSettings(for: .apiKey)
+        #expect(settings.models.first?.supportedCyberAccessPrograms == [])
+        #expect(settings.daybreak == true)
+    }
+
     @Test func settingsReadUsesGlobalModelAsFallbackWhenReviewModelIsUnset() async throws {
         let transport = FakeJSONRPCTransport()
         try await enqueueInitialize(transport)

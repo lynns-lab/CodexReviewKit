@@ -123,7 +123,6 @@ extension CodexReviewStore {
                 }
                 guard let worker = makeReviewWorker(
                     jobID: job.id,
-                    sessionID: job.sessionID,
                     start: next.start
                 ) else { throw CancellationError() }
                 reviewWorkerTasks[job.id] = worker

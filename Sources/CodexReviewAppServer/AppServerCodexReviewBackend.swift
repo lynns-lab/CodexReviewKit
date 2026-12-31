@@ -374,7 +374,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             let independent = limits?.supportsIndependentSpeedModes == true
             let requiredFeatures = limits?.requirements?.featureRequirements
             let allowsPrograms = accountKind != .apiKey || (
-                response.config.features?.apiKeyCyberAccessPrograms != false
+                response.config.features?.apiKeyCyberAccessPrograms == true
                     && requiredFeatures?.apiKeyCyberAccessPrograms != false
             )
             func allows(_ tier: String) -> Bool {

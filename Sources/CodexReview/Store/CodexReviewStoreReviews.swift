@@ -110,7 +110,7 @@ extension CodexReviewStore {
             request: validatedRequest,
             workAdmission: workAdmission
         )
-        let daybreak = settings.selectedDaybreak
+        let daybreak = settingsService.confirmedDaybreak
         defer {
             finishHistoryStartReceipt(receipt)
             scheduleQueuedReviewStarts()
@@ -166,11 +166,7 @@ extension CodexReviewStore {
         return (jobID, queued)
     }
 
-    package func makeReviewWorker(
-        jobID: String,
-        sessionID: String,
-        start: QueuedReviewStart
-    ) -> Task<Void, Never>? {
+    package func makeReviewWorker(jobID: String, start: QueuedReviewStart) -> Task<Void, Never>? {
         startRegisteredStoreWork(
             kind: .reviewWorker(jobID: jobID),
             cancelledBeforeEntry: .runFinalizer { store in
@@ -180,25 +176,30 @@ extension CodexReviewStore {
                 )
             }
         ) { @MainActor store in
-            // The account or catalog may have changed while the execution start was being saved.
-            if start.daybreak != nil, store.isRefreshingModelCatalog {
-                for await _ in Observations({ store.isRefreshingModelCatalog }) {
-                    if !store.isRefreshingModelCatalog || Task.isCancelled { break }
-                }
-            }
-            guard !Task.isCancelled, store.job(id: jobID)?.isTerminal == false else {
-                await store.finishReviewWorkerCancelledBeforeStart(jobID: jobID, admission: start.admission)
-                return
-            }
-            let request = CodexReviewBackendModel.Review.Start(
-                jobID: jobID,
-                sessionID: sessionID,
-                request: start.request,
-                model: start.model,
-                cyberAccessProgram: store.settings.cyberAccessProgram(for: start.model, daybreak: start.daybreak)
-            )
-            await store.runReviewWorker(request, admission: start.admission)
+            await store.runReviewWorker(jobID: jobID, start: start)
         }
+    }
+
+    private func reviewStartRequest(
+        for job: CodexReviewJob,
+        start: QueuedReviewStart,
+        model: String?
+    ) async throws -> CodexReviewBackendModel.Review.Start {
+        // Eligibility can change while saving the execution start or waiting to recover a turn.
+        if start.daybreak != nil, isRefreshingModelCatalog {
+            for await _ in Observations({ self.isRefreshingModelCatalog }) {
+                if !isRefreshingModelCatalog || Task.isCancelled { break }
+            }
+        }
+        try Task.checkCancellation()
+        guard !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
+        return .init(
+            jobID: job.id,
+            sessionID: job.sessionID,
+            request: start.request,
+            model: model,
+            cyberAccessProgram: settings.cyberAccessProgram(for: model, daybreak: start.daybreak)
+        )
     }
 
     private func finishReviewWorkerCancelledBeforeStart(
@@ -225,11 +226,8 @@ extension CodexReviewStore {
         resumeReviewWaiters(for: jobID)
     }
 
-    private func runReviewWorker(
-        _ startRequest: CodexReviewBackendModel.Review.Start,
-        admission: ReviewStartAdmission
-    ) async {
-        let jobID = startRequest.jobID
+    private func runReviewWorker(jobID: String, start: QueuedReviewStart) async {
+        let admission = start.admission
         guard let job = job(id: jobID) else {
             removeStartingReviewOwnership(for: jobID, ifOwnedBy: admission)
             reviewWorkerTasks.removeValue(forKey: jobID)
@@ -241,8 +239,9 @@ extension CodexReviewStore {
         var unpublishedAttempt: StoreReviewActiveAttempt?
         var cleanupCancellationRequest: ReviewCancellationRequestReceipt?
         do {
+            let request = try await reviewStartRequest(for: job, start: start, model: start.model)
             let backendAttempt = try await backend.startReview(
-                startRequest,
+                request,
                 admission: admission
             )
             let active = StoreReviewActiveAttempt(
@@ -267,7 +266,7 @@ extension CodexReviewStore {
                 try await consumeReviewEvents(
                     inputs: workerInputs,
                     job: job,
-                    startRequest: startRequest
+                    start: start
                 )
             }
         } catch let cancellation as ReviewStartCancelledBeforeDispatch {
@@ -1392,7 +1391,7 @@ extension CodexReviewStore {
     private func consumeReviewEvents(
         inputs: ReviewWorkerInputs,
         job: CodexReviewJob,
-        startRequest: CodexReviewBackendModel.Review.Start
+        start: QueuedReviewStart
     ) async throws {
         var recoveryState = ReviewRecoveryLoopState()
         var modelCapacityRetryState = ReviewModelCapacityRetryState()
@@ -1476,7 +1475,7 @@ extension CodexReviewStore {
                        let subscriptionID = try await stagePreparedRecovery(
                            receipt,
                            job: job,
-                           startRequest: startRequest,
+                           start: start,
                            inputs: inputs,
                            recoveryState: &recoveryState
                        ) {
@@ -1597,7 +1596,7 @@ extension CodexReviewStore {
                 if let subscriptionID = try await stagePreparedRecovery(
                     receipt,
                     job: job,
-                    startRequest: startRequest,
+                    start: start,
                     inputs: inputs,
                     recoveryState: &recoveryState
                 ) {
@@ -1614,7 +1613,7 @@ extension CodexReviewStore {
                 if let subscriptionID = try await stagePreparedRecovery(
                     receipt,
                     job: job,
-                    startRequest: startRequest,
+                    start: start,
                     inputs: inputs,
                     recoveryState: &recoveryState
                 ) {
@@ -1689,7 +1688,7 @@ extension CodexReviewStore {
                    let subscriptionID = try await stagePreparedRecovery(
                        receipt,
                        job: job,
-                       startRequest: startRequest,
+                       start: start,
                        inputs: inputs,
                        recoveryState: &recoveryState
                    ) {
@@ -1855,7 +1854,7 @@ extension CodexReviewStore {
     private func stagePreparedRecovery(
         _ receipt: StoreReviewRecoveryReceipt,
         job: CodexReviewJob,
-        startRequest: CodexReviewBackendModel.Review.Start,
+        start: QueuedReviewStart,
         inputs: ReviewWorkerInputs,
         recoveryState: inout ReviewRecoveryLoopState
     ) async throws -> Int? {
@@ -1866,7 +1865,7 @@ extension CodexReviewStore {
             receipt,
             destinationGeneration: destinationGeneration,
             job: job,
-            startRequest: startRequest,
+            start: start,
             inputs: inputs
         )
         recoveryState.markRecovered()
@@ -1877,9 +1876,12 @@ extension CodexReviewStore {
         _ receipt: StoreReviewRecoveryReceipt,
         destinationGeneration: ReviewRuntimeGeneration,
         job: CodexReviewJob,
-        startRequest: CodexReviewBackendModel.Review.Start,
+        start: QueuedReviewStart,
         inputs: ReviewWorkerInputs
     ) async throws -> Int {
+        let request = try await reviewStartRequest(
+            for: job, start: start, model: receipt.source.run.model ?? start.model
+        )
         try requireRecoveryMutation(receipt, job: job, operation: "start staging")
         let admission = ReviewStartAdmission()
         try receipt.startStaging(admission: admission) {
@@ -1887,7 +1889,7 @@ extension CodexReviewStore {
             try await backend.stageReviewRecovery(
                 prepared,
                 destinationGeneration: destinationGeneration,
-                request: startRequest,
+                request: request,
                 admission: admission
             )
         }

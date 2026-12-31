@@ -239,6 +239,8 @@ package final class CodexReviewSettingsService {
     private var epochDrainWaiters: [UInt64: [CheckedContinuation<Void, Never>]] = [:]
     private var runtimeCommitOperation: RuntimeCommitOperation?
 
+    package var confirmedDaybreak: Bool? { lastPersistedSelection.daybreak }
+
     package var runtimeCutoverStatus: RuntimeCutoverStatus {
         cutoverPhase.status
     }
