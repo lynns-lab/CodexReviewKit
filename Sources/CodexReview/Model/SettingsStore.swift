@@ -102,8 +102,7 @@ package final class SettingsStore {
                     serviceTier: snapshot.serviceTier,
                     daybreak: snapshot.daybreak
                 ),
-                catalog: snapshot.models,
-                clearIncompatibleOverrides: false
+                catalog: snapshot.models
             ),
             catalog: snapshot.models
         )
@@ -121,7 +120,8 @@ package final class SettingsStore {
     package func normalizeSelection(
         _ selection: Selection,
         catalog: [CodexReviewSettings.ModelCatalogItem],
-        clearIncompatibleOverrides: Bool
+        validateReasoningEffort: Bool = false,
+        validateServiceTier: Bool = false
     ) -> Selection {
         let effectiveModel = selection.model ?? fallbackModel
         guard let effectiveModel,
@@ -133,7 +133,7 @@ package final class SettingsStore {
         var result = selection
         let reasoningEffort = selection.reasoningEffort
         let supportedReasoningEfforts = selectedModel.supportedReasoningEfforts.map(\.reasoningEffort)
-        if clearIncompatibleOverrides, let reasoningEffort, !supportedReasoningEfforts.contains(reasoningEffort) {
+        if validateReasoningEffort, let reasoningEffort, !supportedReasoningEfforts.contains(reasoningEffort) {
             result.reasoningEffort = nil
         }
 
@@ -142,7 +142,7 @@ package final class SettingsStore {
                 $0 == serviceTier || ($0.isFast && serviceTier.isFast)
             }) {
                 result.serviceTier = supported
-            } else if clearIncompatibleOverrides {
+            } else if validateServiceTier {
                 result.serviceTier = nil
             }
         }

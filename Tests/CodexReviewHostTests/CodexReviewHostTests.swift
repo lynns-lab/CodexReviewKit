@@ -375,7 +375,7 @@ struct CodexReviewHostTests {
         defer { try? FileManager.default.removeItem(at: home) }
         let transport = FakeJSONRPCTransport()
         let initial = AppServerAPI.Config.Snapshot(
-            model: "original", modelReasoningEffort: "high", serviceTier: "fast", daybreak: true
+            reviewModel: "second", modelReasoningEffort: "high", serviceTier: "fast", daybreak: true
         )
         let models: [CodexReviewSettings.ModelCatalogItem] = [
             .init(
@@ -432,9 +432,13 @@ struct CodexReviewHostTests {
         )
         #expect(review.core.lifecycle.status == .queued)
         _ = try await store.cancelReview(jobID: review.jobID, sessionID: "client")
+        await store.updateSettingsReasoningEffort(.high)
+        await store.updateSettingsServiceTier(.fast)
         await secondRead.open()
         await update.value
         #expect(store.settings.effectiveModel == "second")
+        #expect(store.settings.lastErrorMessage == nil)
+        #expect(await transport.recordedRequests().count { $0.method == "config/batchWrite" } == 2)
         #expect(!store.isRefreshingModelCatalog)
         await store.stop()
     }
@@ -2435,11 +2439,16 @@ struct CodexReviewHostTests {
         )
         await store.waitForLiveAuthNotificationCompletionForTesting(accountUpdateReceipt)
 
+        #expect(store.isRefreshingModelCatalog)
+        await enqueueSignedInModelCatalog(transport)
         await requestGate.open()
         await login.value
 
         #expect(store.serverState == .running)
         #expect(store.auth.selectedAccount?.accountKey == "new@example.com")
+        #expect(await waitUntil(timeout: .seconds(2)) {
+            !store.isRefreshingModelCatalog && store.settings.effectiveCyberAccessProgram == .daybreakBlue
+        })
         #expect(store.auth.persistedActiveAccountKey == "new@example.com")
         #expect(store.auth.persistedAccounts.map(\.accountKey) == ["new@example.com"])
         #expect(sessions.createdSessionCount == 0)
@@ -2487,6 +2496,7 @@ struct CodexReviewHostTests {
         )
         await store.waitForLiveAuthNotificationCompletionForTesting(failureReceipt)
 
+        #expect(!store.isRefreshingModelCatalog)
         await requestGate.open()
         await login.value
 

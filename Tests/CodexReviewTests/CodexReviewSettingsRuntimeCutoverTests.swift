@@ -6,21 +6,28 @@ import CodexReviewTesting
 @Suite("settings runtime cutover", .serialized)
 @MainActor
 struct CodexReviewSettingsRuntimeCutoverTests {
-    @Test func rejectedModelWritePreservesOverridesDuringQueuedDaybreakEdit() async throws {
+    @Test(arguments: [true, false])
+    func queuedDaybreakEditPreservesUnrelatedOverrides(duringCutover: Bool) async throws {
         let initial = settingsSnapshot(
             model: "original", reasoningEffort: .high, serviceTier: .fast,
             models: [model("original", reasoning: [], tiers: []), model("next", reasoning: [], tiers: [])]
         )
         let backend = FakeCodexReviewBackend(settings: initial)
         let store = makeStore(initial: initial, backend: backend)
-        let gate = AsyncGate()
-        await backend.holdNextSettingsUpdate(with: gate)
-        await backend.failNextSettingsUpdate(message: "Model write rejected.")
-        let change = Task { await store.updateSettingsModel("next") }
-        await backend.waitForSettingsUpdate()
-        await store.updateSettingsDaybreak(true)
-        await gate.open()
-        await change.value
+        if duringCutover {
+            let token = try await store.settingsService.beginRuntimeCutover()
+            await store.updateSettingsDaybreak(true)
+            try await store.settingsService.commitRuntimeSnapshot(token: token, snapshot: initial)
+        } else {
+            let gate = AsyncGate()
+            await backend.holdNextSettingsUpdate(with: gate)
+            await backend.failNextSettingsUpdate(message: "Model write rejected.")
+            let change = Task { await store.updateSettingsModel("next") }
+            await backend.waitForSettingsUpdate()
+            await store.updateSettingsDaybreak(true)
+            await gate.open()
+            await change.value
+        }
 
         var expected = initial
         expected.daybreak = true

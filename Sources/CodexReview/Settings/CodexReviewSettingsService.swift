@@ -610,7 +610,7 @@ package final class CodexReviewSettingsService {
         queuedIntents.append(.init(
             epoch: epoch,
             intent: intent,
-            requiresCatalogRevalidation: cutoverPhase.status != .active,
+            requiresCatalogRevalidation: cutoverPhase.status != .active || processingEpoch != nil,
             receipt: receipt
         ))
 
@@ -643,7 +643,6 @@ package final class CodexReviewSettingsService {
         }
 
         var retainedSelectionIntents: [QueuedIntent] = []
-        let initialModel = lastPersistedSelection.model ?? settingsStore?.fallbackModel
         while cutoverPhase.permitsDispatch(for: epoch) {
             let refreshIntents = takeQueuedRefreshIntents(for: epoch)
             if refreshIntents.isEmpty == false {
@@ -669,11 +668,9 @@ package final class CodexReviewSettingsService {
                 return nil
             }
             retainedSelectionIntents.append(contentsOf: selectionIntents)
-            // A rejected write leaves the original model and its saved overrides in effect.
+            // Only a runtime cutover needs to replay earlier overrides against a later model.
             let edits = retainingFailedIntents ? retainedSelectionIntents : selectionIntents
-            let currentModel = lastPersistedSelection.model ?? settingsStore?.fallbackModel
-            let revalidate = initialModel != currentModel || edits.contains(where: \.requiresCatalogRevalidation)
-            if let error = await persistSelectionIntents(edits, revalidate: revalidate) {
+            if let error = await persistSelectionIntents(edits) {
                 if retainingFailedIntents {
                     queuedIntents.insert(contentsOf: retainedSelectionIntents, at: 0)
                     return error
@@ -708,7 +705,7 @@ package final class CodexReviewSettingsService {
         }
     }
 
-    private func persistSelectionIntents(_ intents: [QueuedIntent], revalidate: Bool) async -> (any Error)? {
+    private func persistSelectionIntents(_ intents: [QueuedIntent]) async -> (any Error)? {
         guard let settingsStore else {
             return RuntimeCutoverError.settingsStoreUnavailable
         }
@@ -721,7 +718,7 @@ package final class CodexReviewSettingsService {
         let previous = lastPersistedSelection
         let candidate = composedSelection(
             from: intents.compactMap { failure != nil && $0.intent.needsModelCatalog ? nil : $0.intent },
-            revalidate: revalidate || needsRefresh,
+            revalidate: needsRefresh || intents.contains(where: \.requiresCatalogRevalidation),
             baseline: previous,
             settingsStore: settingsStore
         )
@@ -792,14 +789,12 @@ package final class CodexReviewSettingsService {
         settingsStore: SettingsStore
     ) -> SettingsStore.Selection {
         var selection = baseline
-        var clearIncompatibleOverrides = revalidate
         for intent in intents {
             switch intent {
             case .refresh:
                 break
             case .model(let value):
                 selection.model = value
-                clearIncompatibleOverrides = true
             case .reasoningEffort(let value):
                 selection.reasoningEffort = value
             case .serviceTier(let value):
@@ -809,10 +804,14 @@ package final class CodexReviewSettingsService {
             }
         }
 
+        // A model change affects both overrides. Deferred edits to individual
+        // options must leave other persisted preferences intact.
+        let modelChanged = selection.model != baseline.model
         return settingsStore.normalizeSelection(
             selection,
             catalog: settingsStore.models,
-            clearIncompatibleOverrides: clearIncompatibleOverrides
+            validateReasoningEffort: modelChanged || (revalidate && selection.reasoningEffort != baseline.reasoningEffort),
+            validateServiceTier: modelChanged || (revalidate && selection.serviceTier != baseline.serviceTier)
         )
     }
 

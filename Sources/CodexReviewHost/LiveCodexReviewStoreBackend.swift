@@ -1773,6 +1773,10 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             let primaryNotificationReplay = runtime.usesPrimaryRuntime
                 ? operation.receivePrimaryChatGPTLoginChallenge(loginID: challenge.id)
                 : nil
+            if primaryNotificationReplay?.success != true {
+                // Early notifications for other login IDs do not belong to this challenge.
+                finishPrimaryLoginCatalogRefresh(operation)
+            }
             if Task.isCancelled,
                let primaryNotificationReplay,
                primaryNotificationReplay.success == false
@@ -1982,6 +1986,12 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         // Login and model notifications can precede the authoritative account/read.
         guard operation.primaryNotificationRouteGeneration != nil, operation.modelCatalogRefresh == nil else { return }
         operation.modelCatalogRefresh = attachedStore?.beginModelCatalogRefresh()
+    }
+
+    private func finishPrimaryLoginCatalogRefresh(_ operation: LiveAuthenticationOperation) {
+        guard let refresh = operation.modelCatalogRefresh else { return }
+        operation.modelCatalogRefresh = nil
+        attachedStore?.finishModelCatalogRefresh(refresh)
     }
 
     private func runAPIKeyAuthenticationSetup(
@@ -2824,6 +2834,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                        receipt: received.receipt
                    )
                 {
+                    if payload.success { beginPrimaryLoginCatalogRefresh(operation) }
                     return
                 }
                 guard let (operation, scope) = currentPrimaryAuthenticationRoute(
@@ -3977,9 +3988,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             primaryAuthenticationLifecycleGeneration += 1
         }
         activeAuthenticationOperation = nil
-        if let refresh = operation.modelCatalogRefresh {
-            attachedStore?.finishModelCatalogRefresh(refresh)
-        }
+        finishPrimaryLoginCatalogRefresh(operation)
     }
 
     private func retirePrimaryAuthenticationRoute(
