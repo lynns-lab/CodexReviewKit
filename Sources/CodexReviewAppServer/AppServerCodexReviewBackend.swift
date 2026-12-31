@@ -367,12 +367,11 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
     package func readSettings(
         for accountKind: CodexReviewBackendModel.Account.Kind? = nil
     ) async throws -> CodexReviewSettings.Snapshot {
-        try await readSettings(for: accountKind, onConfiguration: nil)
+        try await readSettings { _ in accountKind }
     }
 
     package func readSettings(
-        for accountKind: CodexReviewBackendModel.Account.Kind?,
-        onConfiguration: (@MainActor @Sendable (CodexReviewSettings.Snapshot) -> Void)?
+        resolveAccount: @MainActor @Sendable (CodexReviewSettings.Snapshot) async throws -> CodexReviewBackendModel.Account.Kind?
     ) async throws -> CodexReviewSettings.Snapshot {
         _ = try await client.initialize()
         let config = try await client.send(AppServerAPI.Config.Read.Request()).config
@@ -384,7 +383,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             daybreak: config.daybreak
         )
         settings.modelProvider = config.activeModelProvider
-        await onConfiguration?(settings)
+        let accountKind = try await resolveAccount(settings)
+        settings.catalogAccount = .confirmed(accountKind)
         settings.models = try await readAvailableModels(config: config, accountKind: accountKind)
         settings.catalogDefaultModel = settings.models.first(where: \.isDefault)?.model
         return settings

@@ -1327,6 +1327,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
 
     private func invalidateModelCatalog(errorMessage: String? = nil) {
         currentSettingsSnapshot.models.removeAll()
+        if errorMessage != nil { currentSettingsSnapshot.catalogAccount = .unresolved }
         currentSettingsSnapshot.catalogState = errorMessage.map { .failed($0) } ?? .invalidated
         if catalogRead == .idle, errorMessage == nil {
             attachedStore?.requestModelCatalogRefresh(onlyIfInvalidated: true)
@@ -1337,7 +1338,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     }
 
     func refreshSettings() async throws -> CodexReviewSettings.Snapshot {
-        guard let activeRuntimeHandle, let appServerBackend else {
+        guard activeRuntimeHandle != nil, let appServerBackend else {
             return currentSettingsSnapshot
         }
         let refresh = attachedStore?.beginModelCatalogRefresh()
@@ -1350,22 +1351,20 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         while true {
             catalogRead = .reading
             do {
-                let accountKind: CodexReviewBackendModel.Account.Kind?
-                if !acceptsRuntimeRequests {
-                    accountKind = activeRuntimeHandle.snapshot.account?.kind
-                } else if case .failed = attachedStore?.auth.phase {
-                    accountKind = try await appServerBackend.readAuth()?.kind
-                } else {
-                    accountKind = attachedStore?.auth.selectedAccount?.kind
-                }
-                let snapshot = try await appServerBackend.readSettings(for: accountKind) { [self] configuration in
-                    guard catalogRead == .reading else { return }
+                let snapshot = try await appServerBackend.readSettings { [self] configuration in
+                    guard catalogRead == .reading else { throw CancellationError() }
                     var pending = configuration
                     if pending.modelProvider == currentSettingsSnapshot.modelProvider {
                         pending.catalogDefaultModel = currentSettingsSnapshot.catalogDefaultModel
+                        pending.catalogAccount = currentSettingsSnapshot.catalogAccount
                     }
                     pending.catalogState = .invalidated
                     currentSettingsSnapshot = pending
+                    if case .confirmed(let kind) = pending.catalogAccount { return kind }
+                    let kind = try await appServerBackend.readAuth()?.kind
+                    guard catalogRead == .reading else { throw CancellationError() }
+                    currentSettingsSnapshot.catalogAccount = .confirmed(kind)
+                    return kind
                 }
                 if catalogRead == .reading {
                     currentSettingsSnapshot = snapshot
@@ -2690,8 +2689,13 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         defer {
             // Plans and program eligibility can change without changing the account key.
             let activeKey = auth.selectedAccount?.accountKey
-            if previousAccountKey != activeKey || (activeKey != nil && snapshot?.id == activeKey)
-                || currentSettingsSnapshot.modelCatalogErrorMessage != nil {
+            let clearedAccount = snapshot == nil && activeKey == nil && currentSettingsSnapshot.catalogAccount != .confirmed(nil)
+            let updatesActiveAccount = previousAccountKey != activeKey || clearedAccount
+                || (activeKey != nil && snapshot?.id == activeKey)
+            if updatesActiveAccount {
+                currentSettingsSnapshot.catalogAccount = .confirmed(auth.selectedAccount?.kind)
+            }
+            if updatesActiveAccount || currentSettingsSnapshot.modelCatalogErrorMessage != nil {
                 invalidateModelCatalog()
             }
         }

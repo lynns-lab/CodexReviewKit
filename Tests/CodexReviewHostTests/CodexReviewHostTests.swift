@@ -594,6 +594,40 @@ struct CodexReviewHostTests {
         await store.stop()
     }
 
+    @Test func providerChangeRefreshesProgramAuthenticationWithoutAccountNotification() async throws {
+        let home = try temporaryHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let transport = FakeJSONRPCTransport()
+        let config = try JSONDecoder().decode(AppServerAPI.Config.Snapshot.self, from: Data("""
+        {"model_provider":"custom","model_providers":{"custom":{"auth":{"command":"test-helper"}}}}
+        """.utf8))
+        try await enqueueRuntimeStartResponses(transport, config: config)
+        let store = CodexReviewStore.makeLiveStoreForTesting(
+            environment: ["HOME": home.path],
+            webAuthenticationSessionFactory: FakeWebAuthenticationSessions().makeSession,
+            transport: transport
+        )
+        await store.start()
+
+        try await transport.enqueue(AppServerAPI.Account.Read.Response(account: .apiKey), for: "account/read")
+        await enqueueSignedInModelCatalog(transport, apiKeyProgramsEnabled: false)
+        await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        let change = try await transport.emitServerNotification(
+            method: "model/list/changed", params: ["modelProvider": "openai"]
+        )
+        await store.waitForLiveAuthNotificationCompletionForTesting(change)
+        try #require(await waitUntil(timeout: .seconds(2)) { !store.isRefreshingModelCatalog })
+        #expect(store.settings.effectiveModelItem?.model == "gpt-5")
+        #expect(store.settings.effectiveCyberAccessProgram == nil)
+
+        await enqueueSignedInModelCatalog(transport, apiKeyProgramsEnabled: false)
+        await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        await store.refreshSettings()
+        #expect(store.settings.lastErrorMessage == nil)
+        #expect(store.settings.effectiveCyberAccessProgram == nil)
+        await store.stop()
+    }
+
     @Test func providerChangeDiscardsThePreviousCatalogDefaultEvenIfListingFails() async throws {
         let home = try temporaryHome()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -611,6 +645,7 @@ struct CodexReviewHostTests {
         await store.start()
         #expect(store.settings.effectiveModel == "old")
         await transport.enqueueRawResponse(Data(#"{"config":{"model_provider":"alternate"}}"#.utf8), for: "config/read")
+        try await transport.enqueue(AppServerAPI.Account.Read.Response(), for: "account/read")
         await transport.enqueueFailure(.responseError(code: -32603, message: "Unavailable"), for: "model/list")
         await store.refreshSettings()
         #expect(store.settings.lastErrorMessage != nil)
@@ -811,6 +846,14 @@ struct CodexReviewHostTests {
         #expect(store.settings.selectedDaybreak == false)
         #expect(store.settings.effectiveCyberAccessProgram == nil)
         #expect(store.settings.lastErrorMessage?.contains("Account unavailable") == true)
+
+        try await transport.enqueue(AppServerAPI.Account.Read.Response(account: .apiKey), for: "account/read")
+        await enqueueSignedInModelCatalog(transport, apiKeyProgramsEnabled: false)
+        await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        await store.refreshSettings()
+        #expect(store.settings.lastErrorMessage == nil)
+        #expect(store.settings.effectiveCyberAccessProgram == nil)
+        #expect(store.backend.currentSettingsSnapshot.catalogAccount == .confirmed(.apiKey))
         await store.stop()
     }
 

@@ -251,7 +251,7 @@ extension CodexReviewStore {
         do {
             try await waitForModelCatalog(ifNeeded: start.needsModelCatalog)
             guard !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
-            start.originalAccountKind = auth.selectedAccount?.kind
+            start.originalAccountKind = backend.currentSettingsSnapshot.catalogAccount.kind
             let request = reviewStartRequest(for: job, start: start, model: start.model)
             let backendAttempt = try await backend.startReview(
                 request,

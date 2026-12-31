@@ -393,8 +393,19 @@ struct Snapshot: Equatable, Sendable {
         case failed(String)
     }
 
+    package enum CatalogAccount: Equatable, Sendable {
+        case unresolved
+        // Providers using their own credentials can return no account.
+        case confirmed(CodexReviewBackendModel.Account.Kind?)
+
+        package var kind: CodexReviewBackendModel.Account.Kind? {
+            if case .confirmed(let kind) = self { kind } else { nil }
+        }
+    }
+
     package var model: String?
     package var modelProvider = "openai"
+    package var catalogAccount: CatalogAccount = .unresolved
     private let globalModel: String?
     package var catalogDefaultModel: String?
     package var fallbackModel: String? { globalModel ?? catalogDefaultModel }
