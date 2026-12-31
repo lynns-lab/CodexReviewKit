@@ -71,7 +71,7 @@ package protocol ReviewHistoryPersistence: Sendable {
     ) async throws -> [RestoredReviewRecord]
 
     func recordAccepted(_ record: AcceptedReviewRecord) async throws
-    func recordExecutionStarted(id: String, at date: Date) async throws
+    func recordExecutionStarted(id: String, model: String?, at date: Date) async throws
 
     func recordTerminal(
         _ record: TerminalReviewRecord,
@@ -100,7 +100,7 @@ package struct DisabledReviewHistoryPersistence: ReviewHistoryPersistence {
 
     package func recordAccepted(_: AcceptedReviewRecord) async throws {}
 
-    package func recordExecutionStarted(id: String, at date: Date) async throws {}
+    package func recordExecutionStarted(id: String, model: String?, at date: Date) async throws {}
 
     package func recordTerminal(
         _: TerminalReviewRecord,

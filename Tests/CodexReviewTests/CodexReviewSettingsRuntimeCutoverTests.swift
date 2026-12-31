@@ -505,6 +505,22 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         try store.settingsService.cancelRuntimeCutover(token: nextToken)
     }
 
+    @Test func replacementCatalogValidatesOptionsForAPreviouslyUnlistedModel() async throws {
+        let initial = settingsSnapshot(model: "initial-model")
+        let backend = FakeCodexReviewBackend(settings: initial)
+        let store = makeStore(initial: initial, backend: backend)
+        let token = try await store.settingsService.beginRuntimeCutover()
+        await store.updateSettingsReasoningEffort(.high)
+        let replacement = settingsSnapshot(
+            model: "initial-model", models: [model("initial-model", reasoning: [.medium], tiers: [])]
+        )
+        await backend.setSettingsSnapshot(replacement)
+        try await store.settingsService.commitRuntimeSnapshot(token: token, snapshot: replacement)
+
+        #expect(await backend.settingsSnapshot().reasoningEffort == nil)
+        #expect(store.settings.effectiveReasoningEffort == .medium)
+    }
+
     @Test func deferredSelectionIsRenormalizedAndSerializedBeforeNewEdit() async throws {
         let initial = settingsSnapshot(
             model: "initial-model",

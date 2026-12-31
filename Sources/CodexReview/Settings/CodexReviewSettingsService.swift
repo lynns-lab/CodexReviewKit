@@ -91,8 +91,13 @@ package final class CodexReviewSettingsService {
     private struct QueuedIntent {
         let epoch: UInt64
         let intent: SettingsIntent
-        let requiresCatalogRevalidation: Bool
+        let deferred: Bool
+        let hadCatalogSelection: Bool
         let receipt: CodexReviewSettingsSubmissionReceipt
+
+        @MainActor func requiresCatalogRevalidation(in store: SettingsStore) -> Bool {
+            deferred && (hadCatalogSelection || store.effectiveModelItem != nil)
+        }
     }
 
     private enum RuntimeCutoverPhase {
@@ -564,7 +569,8 @@ package final class CodexReviewSettingsService {
             return .init(
                 epoch: deferredEpoch,
                 intent: queuedIntent.intent,
-                requiresCatalogRevalidation: queuedIntent.requiresCatalogRevalidation,
+                deferred: queuedIntent.deferred,
+                hadCatalogSelection: queuedIntent.hadCatalogSelection,
                 receipt: queuedIntent.receipt
             )
         }
@@ -644,13 +650,12 @@ package final class CodexReviewSettingsService {
             )
             settingsStore.applyNormalizedSelection(selection, catalog: settingsStore.models)
         }
-        let deferred = cutoverPhase.status != .active || processingEpoch != nil
-        let hasCatalogSelection = settingsStore.effectiveModelItem != nil
-            || backend.currentSettingsSnapshot.catalogState != .current
         queuedIntents.append(.init(
             epoch: epoch,
             intent: intent,
-            requiresCatalogRevalidation: deferred && hasCatalogSelection,
+            deferred: cutoverPhase.status != .active || processingEpoch != nil,
+            hadCatalogSelection: settingsStore.effectiveModelItem != nil
+                || backend.currentSettingsSnapshot.catalogState != .current,
             receipt: receipt
         ))
 
@@ -789,7 +794,7 @@ package final class CodexReviewSettingsService {
         let previous = lastPersistedSelection
         let candidate = composedSelection(
             from: intents.compactMap { failure != nil && $0.intent.needsModelCatalog ? nil : $0.intent },
-            revalidate: needsRefresh || intents.contains(where: \.requiresCatalogRevalidation),
+            revalidate: needsRefresh || intents.contains { $0.requiresCatalogRevalidation(in: settingsStore) },
             baseline: previous,
             settingsStore: settingsStore
         )
@@ -842,7 +847,7 @@ package final class CodexReviewSettingsService {
         }
         let selection = composedSelection(
             from: intents.map(\.intent),
-            revalidate: intents.contains(where: \.requiresCatalogRevalidation),
+            revalidate: intents.contains { $0.requiresCatalogRevalidation(in: settingsStore) },
             baseline: lastPersistedSelection,
             settingsStore: settingsStore
         )

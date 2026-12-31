@@ -6,14 +6,14 @@ import Testing
 
 @Suite("ReviewHistoryDatabase")
 struct ReviewHistoryDatabaseTests {
-    @Test("persists queue acceptance independently of execution start")
+    @Test("persists queue acceptance independently of execution start", arguments: [false, true])
     @MainActor
-    func queuedReviewPersistsWithoutAnExecutionTimestamp() async throws {
+    func queuedReviewPersistsWithoutAnExecutionTimestamp(processExited: Bool) async throws {
         let (database, writer) = try ReviewHistoryTestSupport.database()
         let acceptedAt = ReviewHistoryTestSupport.startedAt
         let queued = try AcceptedReviewRecord(
             id: "queued", recoveryOwnerID: "owner", cwd: "/tmp/queued", workspaceSortOrder: 0, sortOrder: 0,
-            target: .uncommittedChanges, model: "gpt-5", acceptedAt: acceptedAt
+            target: .uncommittedChanges, model: nil, acceptedAt: acceptedAt
         )
         try await database.recordAccepted(queued)
         let row = try await writer.read { db in try ReviewRecordRow.find("queued").fetchOne(db) }
@@ -22,15 +22,19 @@ struct ReviewHistoryDatabaseTests {
         #expect(row?.acceptedAt == ReviewHistoryTimestamp.encode(acceptedAt))
 
         let executionDate = acceptedAt.addingTimeInterval(120)
-        try await database.recordExecutionStarted(id: queued.id, at: executionDate)
-        _ = try await database.recordTerminal(
-            ReviewHistoryTestSupport.completed(id: queued.id, endedAt: executionDate.addingTimeInterval(10)),
-            retentionPolicy: .default
-        )
+        try await database.recordExecutionStarted(id: queued.id, model: "gpt-5", at: executionDate)
+        if !processExited {
+            _ = try await database.recordTerminal(
+                ReviewHistoryTestSupport.completed(id: queued.id, endedAt: executionDate.addingTimeInterval(10)),
+                retentionPolicy: .default
+            )
+        }
         let restored = try #require(try await database.load(retentionPolicy: .default).first)
         #expect(restored.started.acceptedAt == acceptedAt)
-        #expect(restored.started.recoveryOwnerID == nil)
+        #expect(restored.started.recoveryOwnerID == (processExited ? "owner" : nil))
         #expect(restored.started.startedAt == executionDate)
+        #expect(restored.started.model == "gpt-5")
+        if processExited { #expect(restored.makeRestoredJob().core.run.model == "gpt-5") }
         #expect(restored.makeRestoredJob().core.lifecycle.startedAt == executionDate)
     }
 

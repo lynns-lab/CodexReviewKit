@@ -77,13 +77,15 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
         }
     }
 
-    package func recordExecutionStarted(id: String, at date: Date) async throws {
+    package func recordExecutionStarted(id: String, model: String?, at date: Date) async throws {
         let database = try preparedDatabase()
         let timestamp = ReviewHistoryTimestamp.encode(date)
+        let startedModel = model?.nilIfEmpty
         try write(database) { db in
             try ReviewRecordRow.where { $0.id.eq(id) && $0.phase.eq("queued") }
                 .update {
                     $0.phase = "active"
+                    $0.startedModel = #bind(startedModel)
                     $0.startedAt = #bind(timestamp)
                     $0.updatedAt = #bind(timestamp)
                 }

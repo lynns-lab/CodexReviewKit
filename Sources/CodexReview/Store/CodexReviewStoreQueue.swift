@@ -112,7 +112,7 @@ extension CodexReviewStore {
                 job.core.lifecycle.start(at: startedAt)
                 job.core.output.summary = "Review started."
                 do {
-                    try await persistReviewExecutionStart(id: next.id, at: startedAt)
+                    try await persistReviewExecutionStart(id: next.id, model: next.start.model, at: startedAt)
                 } catch {
                     // The durable job is still queued when its execution-start write fails.
                     job.core.lifecycle.startedAt = nil
@@ -149,12 +149,12 @@ extension CodexReviewStore {
         }
     }
 
-    private func persistReviewExecutionStart(id: String, at date: Date) async throws {
+    private func persistReviewExecutionStart(id: String, model: String?, at date: Date) async throws {
         let persistence = historyPersistence
         guard let receipt = historyMutationCoordinator.enqueue(
             intent: id,
             prepare: { $0 },
-            operation: { id in try await persistence.recordExecutionStarted(id: id, at: date) },
+            operation: { id in try await persistence.recordExecutionStarted(id: id, model: model, at: date) },
             apply: { [weak self] _, result in
                 if case .failure(let error) = result {
                     self?.publishReviewHistoryFailure(error)

@@ -670,9 +670,11 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
                 if let modelProvider, modelProvider != catalog.snapshot.modelProvider {
                     let config = try await client.send(AppServerAPI.Config.Read.Request()).config
                     if config.supportsCyberAccessPrograms(for: modelProvider) {
+                        // account/read describes only the current default provider.
+                        let accountKind = modelProvider == config.activeModelProvider
+                            ? try await readAuth()?.kind : originalAccountKind
                         let models = try await readAvailableModels(
-                            // account/read reports the current default provider, not the resumed thread.
-                            config: config, accountKind: originalAccountKind, modelProvider: modelProvider
+                            config: config, accountKind: accountKind, modelProvider: modelProvider
                         )
                         resolved = models.first { $0.model == model }
                     } else {

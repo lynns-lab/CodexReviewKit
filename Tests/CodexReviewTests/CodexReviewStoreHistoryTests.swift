@@ -2295,7 +2295,7 @@ private actor ReviewHistoryPersistenceProbe: ReviewHistoryPersistence {
         started.append(record)
     }
 
-    func recordExecutionStarted(id: String, at date: Date) async throws {
+    func recordExecutionStarted(id: String, model: String?, at date: Date) async throws {
         await executionWriteEntered?.open()
         await executionWriteRelease?.waitIgnoringCancellation()
         if let executionWriteFailure {
@@ -2303,6 +2303,7 @@ private actor ReviewHistoryPersistenceProbe: ReviewHistoryPersistence {
         }
         if let index = started.firstIndex(where: { $0.id == id }) {
             started[index].startedAt = date
+            started[index].model = model
         }
     }
 
