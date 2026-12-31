@@ -2112,6 +2112,9 @@ struct CodexReviewHostTests {
         #expect(review.core.lifecycle.status == .queued)
         await enqueueSignedInModelCatalog(transport, apiKeyProgramsEnabled: false)
         await transport.enqueueRawResponse(Data(#"{"requirements":null}"#.utf8), for: "configRequirements/read")
+        await transport.enqueueRawResponse(Data("""
+        {"data":[{"name":"api_key_cyber_access_programs","enabled":false}],"nextCursor":null}
+        """.utf8), for: "experimentalFeature/list")
         await accountRead.open()
         await login.value
         try #require(await StoreSnapshotProbe(store: store).waitUntil {

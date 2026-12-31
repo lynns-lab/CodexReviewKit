@@ -254,31 +254,35 @@ package extension AppServerAPI.Thread.Start {
 struct Response: Codable, Equatable, Sendable {
     package var threadID: String
     package var model: String?
+    package var modelProvider: String?
 
     enum CodingKeys: String, CodingKey {
         case thread
-        case model
+        case model, modelProvider
     }
 
     private struct Thread: Codable, Equatable, Sendable {
         var id: String
     }
 
-    package init(threadID: String, model: String? = nil) {
+    package init(threadID: String, model: String? = nil, modelProvider: String? = nil) {
         self.threadID = threadID
         self.model = model
+        self.modelProvider = modelProvider
     }
 
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.threadID = try container.decode(Thread.self, forKey: .thread).id
         self.model = try container.decodeIfPresent(String.self, forKey: .model)
+        self.modelProvider = try container.decodeIfPresent(String.self, forKey: .modelProvider)
     }
 
     package func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(Thread(id: threadID), forKey: .thread)
         try container.encodeIfPresent(model, forKey: .model)
+        try container.encodeIfPresent(modelProvider, forKey: .modelProvider)
     }
 }
 }
@@ -538,6 +542,7 @@ struct Params: Codable, Equatable, Sendable {
 package extension AppServerAPI.Thread.Resume {
 struct Response: Decodable, Sendable {
     package var model: String?
+    package var modelProvider: String?
 }
 }
 
@@ -702,12 +707,24 @@ struct Snapshot: Codable, Equatable, Sendable {
     // the active provider's auth configuration matters here.
     private struct Provider: Codable, Equatable, Sendable {
         struct CommandAuthentication: Codable, Equatable, Sendable {}
+        struct Capabilities: Codable, Equatable, Sendable {
+            let cyberAccessPrograms: Bool?
+            enum CodingKeys: String, CodingKey {
+                case cyberAccessPrograms = "cyber_access_programs"
+            }
+        }
         let auth: CommandAuthentication?
+        let capabilities: Capabilities?
     }
 
-    var usesCommandAuthentication: Bool {
-        guard let modelProvider else { return false }
-        return modelProviders?[modelProvider]?.auth != nil
+    var activeModelProvider: String { modelProvider ?? "openai" }
+
+    func supportsCyberAccessPrograms(for provider: String) -> Bool {
+        modelProviders?[provider]?.capabilities?.cyberAccessPrograms ?? (provider == "openai")
+    }
+
+    func usesCommandAuthentication(for provider: String) -> Bool {
+        modelProviders?[provider]?.auth != nil
     }
 
     package struct Features: Codable, Equatable, Sendable {
@@ -912,15 +929,18 @@ struct Request: AppServerAPI.Request {
 
 package extension AppServerAPI.Model.List {
 struct Params: Codable, Equatable, Sendable {
+    package var modelProvider: String?
     package var cursor: String?
     package var limit: Int?
     package var includeHidden: Bool?
 
     package init(
+        modelProvider: String? = nil,
         cursor: String? = nil,
         limit: Int? = nil,
         includeHidden: Bool? = nil
     ) {
+        self.modelProvider = modelProvider
         self.cursor = cursor
         self.limit = limit
         self.includeHidden = includeHidden

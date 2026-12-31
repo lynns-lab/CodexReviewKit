@@ -166,8 +166,15 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
     package let defaultReasoningEffort: CodexReviewSettings.ReasoningEffort
     package var serviceTiers: [CodexReviewSettings.ServiceTierOption]
     package var defaultServiceTier: CodexReviewSettings.ServiceTier?
+    package enum ProgramPolicy: Equatable, Sendable {
+        case unavailable
+        case enabled
+        case apiKey(enabled: Bool)
+    }
+
+    package var modelProvider = "openai"
+    package var programPolicy: ProgramPolicy = .enabled
     package var supportedCyberAccessPrograms: [CyberAccessProgram]
-    package var requiresAPIKeyProgramForwarding = false
 
     package let isDefault: Bool
 
@@ -177,14 +184,22 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
 
     // Codex saves one Daybreak preference and prefers Blue when both programs are advertised.
     package var daybreakProgram: CyberAccessProgram? {
-        if supportedCyberAccessPrograms.contains(.daybreakBlue) { return .daybreakBlue }
-        if supportedCyberAccessPrograms.contains(.daybreakRed) { return .daybreakRed }
-        return nil
+        cyberAccessProgram(daybreak: true)
     }
 
-    package func cyberAccessProgram(daybreak: Bool?) -> CyberAccessProgram? {
+    package func cyberAccessProgram(daybreak: Bool?, threadForwarding: Bool? = nil) -> CyberAccessProgram? {
         guard let daybreak else { return nil }
-        if daybreak { return daybreakProgram }
+        switch programPolicy {
+        case .unavailable: return nil
+        case .apiKey(let enabled):
+            guard threadForwarding ?? enabled else { return nil }
+        case .enabled: break
+        }
+        if daybreak {
+            if supportedCyberAccessPrograms.contains(.daybreakBlue) { return .daybreakBlue }
+            if supportedCyberAccessPrograms.contains(.daybreakRed) { return .daybreakRed }
+            return nil
+        }
         return supportedCyberAccessPrograms.contains(.standard) ? .standard : nil
     }
 
