@@ -99,6 +99,7 @@ extension CodexReviewStore {
         if let queued = queuedReviewStarts.removeValue(forKey: jobID) {
             queued.finishDispatch()
             removeStartingReviewOwnership(for: jobID, ifOwnedBy: queued.admission)
+            scheduleQueuedReviewStarts()
         }
         let endedAt = clock.now()
         job.closeActiveCommandLogEntries(status: "canceled", completedAt: endedAt)

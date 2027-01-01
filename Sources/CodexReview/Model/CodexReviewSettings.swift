@@ -10,6 +10,22 @@ package enum CodexReviewSettings {
         case model(String?)
         case reasoningEffort(ReasoningEffort?)
         case serviceTier(ServiceTier?)
+        case daybreak(Bool?)
+
+        package var removesOverride: Bool {
+            switch self {
+            case .model(nil), .reasoningEffort(nil), .serviceTier(nil), .daybreak(nil): true
+            default: false
+            }
+        }
+    }
+
+    package enum CyberAccessProgram: String, Codable, Sendable {
+        case standard
+        case daybreakBlue
+        case daybreakRed
+
+        package var isDaybreak: Bool { self != .standard }
     }
 }
 
@@ -150,12 +166,50 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
     package let defaultReasoningEffort: CodexReviewSettings.ReasoningEffort
     package var serviceTiers: [CodexReviewSettings.ServiceTierOption]
     package var defaultServiceTier: CodexReviewSettings.ServiceTier?
+    package enum ProgramPolicy: Equatable, Sendable {
+        case unavailable
+        case enabled
+        case apiKey(enabled: Bool)
+    }
+
+    package var programPolicy: ProgramPolicy = .enabled
+    package var supportedCyberAccessPrograms: [CyberAccessProgram]
 
     package let isDefault: Bool
 
     package var availableServiceTiers: [CodexReviewSettings.ServiceTierOption] { serviceTiers.filter(\.isAvailable) }
 
     package var supportedServiceTiers: [CodexReviewSettings.ServiceTier] { serviceTiers.map(\.id) }
+
+    // Codex saves one Daybreak preference and prefers Blue when both programs are advertised.
+    package var daybreakProgram: CyberAccessProgram? {
+        cyberAccessProgram(daybreak: true)
+    }
+
+    package var requiresDaybreak: Bool {
+        !supportedCyberAccessPrograms.contains(.standard)
+            && cyberAccessProgram(daybreak: true, threadForwarding: true) != nil
+    }
+
+    package func cyberAccessProgram(daybreak: Bool?, threadForwarding: Bool? = nil) -> CyberAccessProgram? {
+        guard let daybreak else { return nil }
+        switch programPolicy {
+        case .unavailable: return nil
+        case .apiKey(let enabled):
+            guard threadForwarding ?? enabled else { return nil }
+        case .enabled: break
+        }
+        if daybreak {
+            if supportedCyberAccessPrograms.contains(.daybreakBlue) { return .daybreakBlue }
+            if supportedCyberAccessPrograms.contains(.daybreakRed) { return .daybreakRed }
+            return nil
+        }
+        return supportedCyberAccessPrograms.contains(.standard) ? .standard : nil
+    }
+
+    private struct AccessPrograms: Codable {
+        let cyber: [String]
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -167,6 +221,7 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         case supportedServiceTiers = "additionalSpeedTiers"
         case serviceTiers
         case defaultServiceTier
+        case availableAccessPrograms
         case isDefault
     }
 
@@ -237,6 +292,7 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         supportedReasoningEfforts: [CodexReviewSettings.ReasoningOption],
         defaultReasoningEffort: CodexReviewSettings.ReasoningEffort,
         supportedServiceTiers: [CodexReviewSettings.ServiceTier],
+        supportedCyberAccessPrograms: [CyberAccessProgram] = [],
         isDefault: Bool = false
     ) {
         self.id = id
@@ -246,6 +302,7 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         self.supportedReasoningEfforts = supportedReasoningEfforts
         self.defaultReasoningEffort = defaultReasoningEffort
         self.serviceTiers = supportedServiceTiers.map { .init(id: $0, name: nil) }
+        self.supportedCyberAccessPrograms = supportedCyberAccessPrograms
         self.isDefault = isDefault
     }
 
@@ -278,6 +335,8 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         serviceTiers = candidates.filter { option in
             seen.insert(option.id.isFast ? .fast : option.id).inserted
         }
+        let programs = try container.decodeIfPresent(AccessPrograms.self, forKey: .availableAccessPrograms)
+        supportedCyberAccessPrograms = programs?.cyber.compactMap(CyberAccessProgram.init(rawValue:)) ?? []
         isDefault = try container.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
     }
 
@@ -291,6 +350,12 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
         try container.encode(defaultReasoningEffort, forKey: .defaultReasoningEffort)
         try container.encode(serviceTiers, forKey: .serviceTiers)
         try container.encodeIfPresent(defaultServiceTier, forKey: .defaultServiceTier)
+        if !supportedCyberAccessPrograms.isEmpty {
+            try container.encode(
+                AccessPrograms(cyber: supportedCyberAccessPrograms.map(\.rawValue)),
+                forKey: .availableAccessPrograms
+            )
+        }
         try container.encode(isDefault, forKey: .isDefault)
     }
 
@@ -327,23 +392,56 @@ struct ModelCatalogItem: Codable, Identifiable, Equatable, Sendable {
 
 package extension CodexReviewSettings {
 struct Snapshot: Equatable, Sendable {
+    package enum ProviderAuthentication: Sendable {
+        case unspecified
+        case openAI
+        case providerCredentials
+    }
+
+    package enum CatalogState: Equatable, Sendable {
+        case current
+        case invalidated
+        case failed(String)
+    }
+
+    package enum CatalogAccount: Codable, Equatable, Sendable {
+        case unresolved
+        // Providers using their own credentials can return no account.
+        case confirmed(CodexReviewBackendModel.Account.Kind?)
+    }
+
     package var model: String?
-    package var fallbackModel: String?
+    package var modelProvider = "openai"
+    package var providerAuthentication: ProviderAuthentication = .unspecified
+    package var catalogAccount: CatalogAccount = .unresolved
+    private let globalModel: String?
+    package var catalogDefaultModel: String?
+    var configuredModel: String? { model ?? globalModel }
+    package var fallbackModel: String? { globalModel ?? catalogDefaultModel }
     package var reasoningEffort: CodexReviewSettings.ReasoningEffort?
     package var serviceTier: CodexReviewSettings.ServiceTier?
+    package var daybreak: Bool?
     package var models: [CodexReviewSettings.ModelCatalogItem]
+    package var catalogState: CatalogState = .current
+
+    package var modelCatalogErrorMessage: String? {
+        if case .failed(let message) = catalogState { message } else { nil }
+    }
 
     package init(
         model: String? = nil,
         fallbackModel: String? = nil,
         reasoningEffort: CodexReviewSettings.ReasoningEffort? = nil,
         serviceTier: CodexReviewSettings.ServiceTier? = nil,
+        daybreak: Bool? = nil,
         models: [CodexReviewSettings.ModelCatalogItem] = []
     ) {
         self.model = model
-        self.fallbackModel = fallbackModel
+        globalModel = fallbackModel
+        catalogDefaultModel = models.first(where: \.isDefault)?.model
         self.reasoningEffort = reasoningEffort
         self.serviceTier = serviceTier
+        self.daybreak = daybreak
         self.models = models
     }
 }
@@ -356,6 +454,7 @@ package extension CodexReviewSettings.Snapshot {
             case .model(let value): model = value
             case .reasoningEffort(let value): reasoningEffort = value
             case .serviceTier(let value): serviceTier = value
+            case .daybreak(let value): daybreak = value
             }
         }
     }

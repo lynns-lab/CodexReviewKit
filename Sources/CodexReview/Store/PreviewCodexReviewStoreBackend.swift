@@ -12,10 +12,6 @@ package class PreviewCodexReviewStoreBackend: CodexReviewStoreBackend {
         currentSettingsSnapshot = seed.initialSettingsSnapshot
     }
 
-    package var initialSettingsSnapshot: CodexReviewSettings.Snapshot {
-        currentSettingsSnapshot
-    }
-
     package func attachStore(_: CodexReviewStore) {}
 
     package func prepareRuntime(

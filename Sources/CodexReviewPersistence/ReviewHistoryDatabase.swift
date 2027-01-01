@@ -77,19 +77,22 @@ package actor ReviewHistoryDatabase: ReviewHistoryPersistence {
         }
     }
 
-    package func recordExecutionStarted(id: String, at date: Date) async throws {
+    package func recordExecutionStarted(id: String, model: String?, at date: Date) async throws {
         let database = try preparedDatabase()
         let timestamp = ReviewHistoryTimestamp.encode(date)
+        let startedModel = model?.nilIfEmpty
         try write(database) { db in
-            try ReviewRecordRow.where { $0.id.eq(id) && $0.phase.eq("queued") }
+            try ReviewRecordRow.find(id)
+                .where { $0.phase.eq("queued") || ($0.phase.eq("active") && $0.startedAt.eq(timestamp)) }
                 .update {
                     $0.phase = "active"
+                    $0.startedModel = #bind(startedModel)
                     $0.startedAt = #bind(timestamp)
                     $0.updatedAt = #bind(timestamp)
                 }
                 .execute(db)
             guard db.changesCount == 1 else {
-                throw ReviewHistoryDatabaseError.invalidRecord(id: id, reason: "review is not queued")
+                throw ReviewHistoryDatabaseError.invalidRecord(id: id, reason: "review is not queued or has a different execution start")
             }
         }
     }

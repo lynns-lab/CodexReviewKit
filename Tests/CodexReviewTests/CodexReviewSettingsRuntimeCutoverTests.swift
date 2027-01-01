@@ -1,10 +1,116 @@
 import Foundation
 import Testing
 @_spi(Testing) @testable import CodexReview
+@_spi(ApplicationHostSupport) import CodexReview
 import CodexReviewTesting
 @Suite("settings runtime cutover", .serialized)
 @MainActor
 struct CodexReviewSettingsRuntimeCutoverTests {
+    @Test(arguments: [true, false])
+    func queuedDaybreakEditPreservesUnrelatedOverrides(duringCutover: Bool) async throws {
+        let initial = settingsSnapshot(
+            model: "original", reasoningEffort: .high, serviceTier: .fast,
+            models: [model("original", reasoning: [], tiers: []), model("next", reasoning: [], tiers: [])]
+        )
+        let backend = FakeCodexReviewBackend(settings: initial)
+        let store = makeStore(initial: initial, backend: backend)
+        if duringCutover {
+            let token = try await store.settingsService.beginRuntimeCutover()
+            await store.updateSettingsDaybreak(true)
+            try await store.settingsService.commitRuntimeSnapshot(token: token, snapshot: initial)
+        } else {
+            let gate = AsyncGate()
+            await backend.holdNextSettingsUpdate(with: gate)
+            await backend.failNextSettingsUpdate(message: "Model write rejected.")
+            let change = Task { await store.updateSettingsModel("next") }
+            await backend.waitForSettingsUpdate()
+            await store.updateSettingsDaybreak(true)
+            await gate.open()
+            await change.value
+        }
+
+        var expected = initial
+        expected.daybreak = true
+        #expect(await backend.settingsSnapshot() == expected)
+        #expect(store.settings.selectedReasoningEffort == .high)
+        #expect(store.settings.selectedServiceTier == .fast)
+    }
+
+    @Test func rejectedModelChangeKeepsValidOverridesWhenPendingChoicesAreUnsupported() async {
+        let initial = settingsSnapshot(
+            model: "original", reasoningEffort: .medium, serviceTier: .flex,
+            models: [model("original", reasoning: [.medium], tiers: [.flex]), model("next", reasoning: [.high], tiers: [.fast])]
+        )
+        let backend = FakeCodexReviewBackend(settings: initial)
+        let store = makeStore(initial: initial, backend: backend)
+        let gate = AsyncGate()
+        await backend.holdNextSettingsUpdate(with: gate)
+        await backend.failNextSettingsUpdate(message: "Model write rejected.")
+        let change = Task { await store.updateSettingsModel("next") }
+        await backend.waitForSettingsUpdate()
+        await store.updateSettingsReasoningEffort(.high)
+        await store.updateSettingsServiceTier(.fast)
+        await gate.open()
+        await change.value
+        #expect(await backend.settingsSnapshot() == initial)
+        #expect(await backend.recordedCommands().filter(\.isSettingsWrite).count == 1)
+    }
+
+    @Test func modelRemovedDuringWriteDoesNotReplaceTheConfirmedModel() async {
+        let available = model("available", reasoning: [.high], tiers: [])
+        let initial = settingsSnapshot(model: "original", reasoningEffort: .high, models: [
+            available, model("removed", reasoning: [.medium], tiers: []),
+        ])
+        let backend = FakeCodexReviewBackend(settings: initial)
+        let store = makeStore(initial: initial, backend: backend)
+        let gate = AsyncGate()
+        await backend.holdNextSettingsUpdate(with: gate)
+        let change = Task { await store.updateSettingsModel("available") }
+        await backend.waitForSettingsUpdate()
+        await store.updateSettingsModel("removed")
+        await store.updateSettingsDaybreak(true)
+        var updated = initial
+        updated.models = [available]
+        await backend.setSettingsSnapshot(updated)
+        await gate.open()
+        await change.value
+        let saved = await backend.settingsSnapshot()
+        #expect(saved.model == "available")
+        #expect(saved.reasoningEffort == .high)
+        #expect(saved.daybreak == true)
+    }
+
+    @Test(arguments: [false, true])
+    func editsQueuedDuringAModelWriteUseTheNewModelsOptions(modelRemoved: Bool) async throws {
+        let initial = settingsSnapshot(model: "original", models: [
+            model("original", reasoning: [.high], tiers: [.fast]),
+            model("next", reasoning: [.medium], tiers: []),
+        ])
+        let backend = FakeCodexReviewBackend(settings: initial)
+        let store = makeStore(initial: initial, backend: backend)
+        let gate = AsyncGate()
+        await backend.holdNextSettingsUpdate(with: gate)
+        let change = Task { await store.updateSettingsModel("next") }
+        await backend.waitForSettingsUpdate()
+        await store.updateSettingsReasoningEffort(.high)
+        await store.updateSettingsServiceTier(.fast)
+        await store.updateSettingsDaybreak(true)
+        if modelRemoved {
+            await backend.setSettingsSnapshot(settingsSnapshot(model: "original"))
+        }
+        await gate.open()
+        await change.value
+
+        let saved = await backend.settingsSnapshot()
+        #expect(saved.model == "next")
+        #expect(saved.reasoningEffort == nil)
+        #expect(saved.serviceTier == nil)
+        #expect(saved.daybreak == true)
+        #expect(await backend.recordedCommands().filter(\.isSettingsWrite) == [
+            .applySettings([.model("next")]), .applySettings([.daybreak(true)]),
+        ])
+    }
+
     @Test func cutoverDrainsAdmittedWriteAndReplaysDeferredEditAndRefresh() async throws {
         let initial = settingsSnapshot(model: "initial-model")
         let backend = FakeCodexReviewBackend(settings: initial)
@@ -22,6 +128,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         try await waitForCutoverStatus(.draining, service: store.settingsService)
 
         await store.updateSettingsModel("after-cutover")
+        await store.updateSettingsDaybreak(true)
         await store.refreshSettings()
         #expect(await backend.recordedCommands().filter(\.isSettingsWrite).count == 1)
         #expect(await backend.recordedCommands().filter(\.isSettingsRead).isEmpty)
@@ -30,6 +137,8 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         let token = try await cutover.value
         await admittedWrite.value
         #expect(await backend.settingsSnapshot().model == "before-cutover")
+        #expect(store.settings.selectedModel == "after-cutover")
+        #expect(store.settings.selectedDaybreak == true)
 
         try await store.settingsService.commitRuntimeSnapshot(
             token: token,
@@ -40,6 +149,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         #expect(commands.filter(\.isSettingsWrite).count == 2)
         #expect(commands.filter(\.isSettingsRead).count == 1)
         #expect(await backend.settingsSnapshot().model == "after-cutover")
+        #expect(await backend.settingsSnapshot().daybreak == true)
         #expect(store.settings.selectedModel == "after-cutover")
         #expect(store.settings.lastErrorMessage == nil)
     }
@@ -106,6 +216,7 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         }
         try await waitForCutoverStatus(.draining, service: store.settingsService)
 
+        store.requestModelCatalogRefresh()
         await updateGate.open()
         let token = try await cutover.value
         await admittedWrite.value
@@ -115,6 +226,8 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         #expect(store.settings.isLoading == false)
         #expect(store.settings.lastErrorMessage == nil)
         #expect(await backend.settingsSnapshot().model == "before-cutover")
+        await store.shutdown()
+        #expect(!store.isRefreshingModelCatalog)
     }
 
     @Test func intentionalCancellationPreservesAnUnrelatedSettingsError() async throws {
@@ -390,6 +503,22 @@ struct CodexReviewSettingsRuntimeCutoverTests {
         #expect(store.settingsService.runtimeCutoverStatus == .awaitingCommit)
         #expect(await backend.recordedCommands().isEmpty)
         try store.settingsService.cancelRuntimeCutover(token: nextToken)
+    }
+
+    @Test func replacementCatalogValidatesOptionsForAPreviouslyUnlistedModel() async throws {
+        let initial = settingsSnapshot(model: "initial-model")
+        let backend = FakeCodexReviewBackend(settings: initial)
+        let store = makeStore(initial: initial, backend: backend)
+        let token = try await store.settingsService.beginRuntimeCutover()
+        await store.updateSettingsReasoningEffort(.high)
+        let replacement = settingsSnapshot(
+            model: "initial-model", models: [model("initial-model", reasoning: [.medium], tiers: [])]
+        )
+        await backend.setSettingsSnapshot(replacement)
+        try await store.settingsService.commitRuntimeSnapshot(token: token, snapshot: replacement)
+
+        #expect(await backend.settingsSnapshot().reasoningEffort == nil)
+        #expect(store.settings.effectiveReasoningEffort == .medium)
     }
 
     @Test func deferredSelectionIsRenormalizedAndSerializedBeforeNewEdit() async throws {

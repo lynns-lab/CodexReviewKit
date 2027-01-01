@@ -550,7 +550,7 @@ package actor FakeCodexReviewBackend: CodexReviewBackend {
         }
     }
 
-    package func readSettings() async throws -> CodexReviewSettings.Snapshot {
+    package func readSettings(for _: CodexReviewBackendModel.Account.Kind? = nil) async throws -> CodexReviewSettings.Snapshot {
         commands.append(.readSettings)
         return settings
     }
@@ -1111,10 +1111,6 @@ package final class TestingCodexReviewStoreBackend: CodexReviewStoreBackend {
         self.seed = seed
         self.currentSettingsSnapshot = seed.initialSettingsSnapshot
         self.mcpServerLifecycle = mcpServerLifecycle ?? NoMCPServerLifecycleOwner()
-    }
-
-    package var initialSettingsSnapshot: CodexReviewSettings.Snapshot {
-        currentSettingsSnapshot
     }
 
     package func attachStore(_: CodexReviewStore) {}

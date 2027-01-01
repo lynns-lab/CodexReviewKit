@@ -124,8 +124,8 @@ package actor OwnedReviewHistoryPersistence: ReviewHistoryPersistence {
         try await database.recordAccepted(record)
     }
 
-    package func recordExecutionStarted(id: String, at date: Date) async throws {
-        try await database.recordExecutionStarted(id: id, at: date)
+    package func recordExecutionStarted(id: String, model: String?, at date: Date) async throws {
+        try await database.recordExecutionStarted(id: id, model: model, at: date)
     }
 
     package func recordTerminal(
@@ -202,7 +202,7 @@ package struct UnavailableReviewHistoryPersistence: ReviewHistoryPersistence {
         throw failure
     }
 
-    package func recordExecutionStarted(id: String, at date: Date) async throws {
+    package func recordExecutionStarted(id: String, model: String?, at date: Date) async throws {
         throw failure
     }
 

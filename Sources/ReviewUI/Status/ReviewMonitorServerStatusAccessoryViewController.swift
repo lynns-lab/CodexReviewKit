@@ -160,6 +160,38 @@ struct StatusView: View {
         )
     }
 
+    private var daybreakSelection: Binding<Bool?> {
+        Binding(
+            get: { settings.selectedDaybreak },
+            set: { enabled in
+                Task { @MainActor in
+                    await store.updateSettingsDaybreak(enabled)
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    var daybreakPicker: some View {
+        let model = settings.effectiveModelItem
+        if model?.daybreakProgram != nil || settings.selectedDaybreak != nil {
+            Picker("Daybreak", selection: daybreakSelection) {
+                Text("Automatic").tag(Bool?.none)
+                if let model, model.daybreakProgram != nil, model.supportedCyberAccessPrograms.contains(.standard) {
+                    Text("Standard").tag(false)
+                } else if settings.selectedDaybreak == false {
+                    Text(model?.requiresDaybreak == true ? "Standard (Unavailable)" : "Standard").tag(false).selectionDisabled()
+                }
+                if let program = model?.daybreakProgram {
+                    Text(program == .daybreakBlue ? "Daybreak Blue" : "Daybreak Red").tag(true)
+                } else if settings.selectedDaybreak == true {
+                    Text("Daybreak (When Available)").tag(true).selectionDisabled()
+                }
+            }
+            .pickerStyle(.inline)
+        }
+    }
+
     private var reasoningSelection: Binding<CodexReviewSettings.ReasoningEffort?> {
         Binding(
             get: { settings.selectedReasoningEffort },
@@ -261,13 +293,15 @@ struct StatusView: View {
                         }
                         if let configured = settings.selectedServiceTier, configured != .normal,
                            !settings.availableServiceTiers.contains(where: { $0.id == configured }) {
-                            Text("Unavailable (\(configured.rawValue))").tag(Optional(configured)).disabled(true)
+                            Text("Unavailable (\(configured.rawValue))").tag(Optional(configured)).selectionDisabled()
                         }
                         ForEach(settings.availableServiceTiers) { item in
                             Text(item.displayName).tag(Optional(item.id))
                         }
                     }
                     .pickerStyle(.inline)
+
+                    daybreakPicker
                 }label:{
                     LabeledContent{
                         if settings.selectedServiceTier?.isFast == true, settings.availableServiceTiers.contains(where: \.id.isFast) {
@@ -282,8 +316,17 @@ struct StatusView: View {
             .disabled(
                 store.serverState != .running
                     || settings.isLoading
-                    || settings.displayedModels.isEmpty
+                    || store.isRefreshingModelCatalog
+                    || (settings.displayedModels.isEmpty && settings.selectedDaybreak == nil)
             )
+            if store.serverState == .running, let message = settings.lastErrorMessage {
+                Button("Reload Review Settings", systemImage: "exclamationmark.triangle") {
+                    store.requestModelCatalogRefresh()
+                }
+                .disabled(settings.isLoading)
+                .help(message)
+                .accessibilityValue(message)
+            }
             if let historyStatus {
                 Label(historyStatus.title, systemImage: "externaldrive.badge.exclamationmark")
                     .font(.caption)

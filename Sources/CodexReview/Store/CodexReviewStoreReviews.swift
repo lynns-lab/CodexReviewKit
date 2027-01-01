@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OSLog
 
 private let reviewCleanupLogger = Logger(
@@ -104,9 +105,11 @@ extension CodexReviewStore {
         }
 
         let validatedRequest = try request.validated()
+        let reviewSettings = settingsService.confirmedReviewSettings
         let receipt = try makeHistoryStartReceipt(
             sessionID: sessionID,
             request: validatedRequest,
+            model: reviewSettings.model(in: backend.currentSettingsSnapshot),
             workAdmission: workAdmission
         )
         defer {
@@ -140,7 +143,7 @@ extension CodexReviewStore {
             targetSummary: started.target.displaySummary,
             target: started.target,
             core: .init(
-                run: .init(model: started.model),
+                run: .init(model: reviewSettings.model(in: backend.currentSettingsSnapshot)),
                 lifecycle: .init(status: .queued),
                 output: .init(summary: "Review queued.")
             ),
@@ -156,37 +159,67 @@ extension CodexReviewStore {
         let queued = QueuedReviewStart(
             ordinal: receipt.ordinal,
             request: validatedRequest,
-            model: started.model,
+            selection: reviewSettings,
             admission: admission
         )
         queuedReviewStarts[jobID] = queued
         return (jobID, queued)
     }
 
-    package func makeReviewWorker(
-        jobID: String,
-        sessionID: String,
-        request: CodexReviewAPI.Start.Request,
-        effectiveModel: String?,
-        admission: ReviewStartAdmission
-    ) -> Task<Void, Never>? {
+    package func makeReviewWorker(jobID: String, start: QueuedReviewStart) -> Task<Void, Never>? {
         startRegisteredStoreWork(
             kind: .reviewWorker(jobID: jobID),
             cancelledBeforeEntry: .runFinalizer { store in
                 await store.finishReviewWorkerCancelledBeforeStart(
                     jobID: jobID,
-                    admission: admission
+                    admission: start.admission
                 )
             }
         ) { @MainActor store in
-            await store.runReviewWorker(
-                jobID: jobID,
-                sessionID: sessionID,
-                request: request,
-                effectiveModel: effectiveModel,
-                admission: admission
-            )
+            await store.runReviewWorker(jobID: jobID, start: start)
         }
+    }
+
+    package func reviewCatalog(
+        resolvingDefaultFor jobID: String? = nil
+    ) async throws -> (revision: UUID?, snapshot: CodexReviewSettings.Snapshot) {
+        // Recheck the default after each history write and before each dispatch.
+        // A retry still belongs to the same execution, including its start time.
+        while true {
+            try await waitForModelCatalog()
+            let catalog = (revision: modelCatalogRevision, snapshot: backend.currentSettingsSnapshot)
+            guard let jobID else { return catalog }
+            guard let job = job(id: jobID), !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
+            let model = catalog.snapshot.catalogDefaultModel
+            guard job.core.run.model != model, let startedAt = job.core.lifecycle.startedAt else { return catalog }
+            job.core.run.model = model
+            try await persistReviewExecutionStart(id: job.id, model: model, at: startedAt)
+        }
+    }
+
+    private func waitForModelCatalog(ifNeeded needsCatalog: Bool = true) async throws {
+        // Eligibility can change while saving the execution start or waiting to recover a turn.
+        if needsCatalog, isRefreshingModelCatalog {
+            for await _ in Observations({ self.isRefreshingModelCatalog }) {
+                if !isRefreshingModelCatalog || Task.isCancelled { break }
+            }
+        }
+        try Task.checkCancellation()
+    }
+
+    private func reviewStartRequest(
+        for job: CodexReviewJob,
+        start: QueuedReviewStart,
+        model: String?
+    ) -> CodexReviewBackendModel.Review.Start {
+        .init(
+            jobID: job.id,
+            sessionID: job.sessionID,
+            request: start.request,
+            model: model,
+            usesCatalogDefault: start.selection.usesCatalogDefault,
+            daybreak: start.daybreak
+        )
     }
 
     private func finishReviewWorkerCancelledBeforeStart(
@@ -213,13 +246,8 @@ extension CodexReviewStore {
         resumeReviewWaiters(for: jobID)
     }
 
-    private func runReviewWorker(
-        jobID: String,
-        sessionID: String,
-        request validatedRequest: CodexReviewAPI.Start.Request,
-        effectiveModel: String?,
-        admission: ReviewStartAdmission
-    ) async {
+    private func runReviewWorker(jobID: String, start: QueuedReviewStart) async {
+        let admission = start.admission
         guard let job = job(id: jobID) else {
             removeStartingReviewOwnership(for: jobID, ifOwnedBy: admission)
             reviewWorkerTasks.removeValue(forKey: jobID)
@@ -227,18 +255,19 @@ extension CodexReviewStore {
             resumeReviewWaiters(for: jobID)
             return
         }
-        let startRequest = CodexReviewBackendModel.Review.Start(
-            jobID: jobID,
-            sessionID: sessionID,
-            request: validatedRequest,
-            model: effectiveModel
-        )
         var inputs: ReviewWorkerInputs?
         var unpublishedAttempt: StoreReviewActiveAttempt?
         var cleanupCancellationRequest: ReviewCancellationRequestReceipt?
         do {
+            if start.selection.usesCatalogDefault {
+                _ = try await reviewCatalog(resolvingDefaultFor: jobID)
+            } else {
+                try await waitForModelCatalog(ifNeeded: start.selection.needsModelCatalog)
+            }
+            guard !job.isTerminal, !job.cancellationRequested else { throw CancellationError() }
+            let request = reviewStartRequest(for: job, start: start, model: job.core.run.model)
             let backendAttempt = try await backend.startReview(
-                startRequest,
+                request,
                 admission: admission
             )
             let active = StoreReviewActiveAttempt(
@@ -263,7 +292,7 @@ extension CodexReviewStore {
                 try await consumeReviewEvents(
                     inputs: workerInputs,
                     job: job,
-                    startRequest: startRequest
+                    start: start
                 )
             }
         } catch let cancellation as ReviewStartCancelledBeforeDispatch {
@@ -1388,7 +1417,7 @@ extension CodexReviewStore {
     private func consumeReviewEvents(
         inputs: ReviewWorkerInputs,
         job: CodexReviewJob,
-        startRequest: CodexReviewBackendModel.Review.Start
+        start: QueuedReviewStart
     ) async throws {
         var recoveryState = ReviewRecoveryLoopState()
         var modelCapacityRetryState = ReviewModelCapacityRetryState()
@@ -1472,7 +1501,7 @@ extension CodexReviewStore {
                        let subscriptionID = try await stagePreparedRecovery(
                            receipt,
                            job: job,
-                           startRequest: startRequest,
+                           start: start,
                            inputs: inputs,
                            recoveryState: &recoveryState
                        ) {
@@ -1593,7 +1622,7 @@ extension CodexReviewStore {
                 if let subscriptionID = try await stagePreparedRecovery(
                     receipt,
                     job: job,
-                    startRequest: startRequest,
+                    start: start,
                     inputs: inputs,
                     recoveryState: &recoveryState
                 ) {
@@ -1610,7 +1639,7 @@ extension CodexReviewStore {
                 if let subscriptionID = try await stagePreparedRecovery(
                     receipt,
                     job: job,
-                    startRequest: startRequest,
+                    start: start,
                     inputs: inputs,
                     recoveryState: &recoveryState
                 ) {
@@ -1685,7 +1714,7 @@ extension CodexReviewStore {
                    let subscriptionID = try await stagePreparedRecovery(
                        receipt,
                        job: job,
-                       startRequest: startRequest,
+                       start: start,
                        inputs: inputs,
                        recoveryState: &recoveryState
                    ) {
@@ -1851,18 +1880,21 @@ extension CodexReviewStore {
     private func stagePreparedRecovery(
         _ receipt: StoreReviewRecoveryReceipt,
         job: CodexReviewJob,
-        startRequest: CodexReviewBackendModel.Review.Start,
+        start: QueuedReviewStart,
         inputs: ReviewWorkerInputs,
         recoveryState: inout ReviewRecoveryLoopState
     ) async throws -> Int? {
-        guard recoveryState.isReadyToStageRecovery,
-              await inputs.networkStatusTracker.currentStatus() == .satisfied,
-              case .running(let destinationGeneration, _, _) = runtimeState else { return nil }
+        guard recoveryState.isReadyToStageRecovery else { return nil }
+        repeat {
+            try await waitForModelCatalog(ifNeeded: start.daybreak != nil)
+            guard await inputs.networkStatusTracker.currentStatus() == .satisfied else { return nil }
+        } while start.daybreak != nil && isRefreshingModelCatalog
+        guard case .running(let destinationGeneration, _, _) = runtimeState else { return nil }
         let subscriptionID = try await stagePreparedRecovery(
             receipt,
             destinationGeneration: destinationGeneration,
             job: job,
-            startRequest: startRequest,
+            start: start,
             inputs: inputs
         )
         recoveryState.markRecovered()
@@ -1873,9 +1905,12 @@ extension CodexReviewStore {
         _ receipt: StoreReviewRecoveryReceipt,
         destinationGeneration: ReviewRuntimeGeneration,
         job: CodexReviewJob,
-        startRequest: CodexReviewBackendModel.Review.Start,
+        start: QueuedReviewStart,
         inputs: ReviewWorkerInputs
     ) async throws -> Int {
+        let request = reviewStartRequest(
+            for: job, start: start, model: receipt.source.run.model ?? job.core.run.model
+        )
         try requireRecoveryMutation(receipt, job: job, operation: "start staging")
         let admission = ReviewStartAdmission()
         try receipt.startStaging(admission: admission) {
@@ -1883,7 +1918,7 @@ extension CodexReviewStore {
             try await backend.stageReviewRecovery(
                 prepared,
                 destinationGeneration: destinationGeneration,
-                request: startRequest,
+                request: request,
                 admission: admission
             )
         }

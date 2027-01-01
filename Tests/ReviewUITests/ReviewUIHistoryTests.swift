@@ -244,7 +244,7 @@ private actor ReviewUIHistoryPersistence: ReviewHistoryPersistence {
 
     func recordAccepted(_: AcceptedReviewRecord) async throws {}
 
-    func recordExecutionStarted(id: String, at date: Date) async throws {}
+    func recordExecutionStarted(id: String, model: String?, at date: Date) async throws {}
 
     func recordTerminal(
         _: TerminalReviewRecord,

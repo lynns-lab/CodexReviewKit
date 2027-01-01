@@ -263,7 +263,15 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
 
     private static let reviewPermissionProfileID = ":danger-full-access"
 
+    package typealias ReviewCatalogLookup = @MainActor @Sendable (_ implicitModelJobID: String?) async throws -> (
+        revision: UUID?, snapshot: CodexReviewSettings.Snapshot
+    )
+
+    private typealias ProviderAccount = CodexReviewBackendModel.Review.ProviderAccount
+    private typealias ThreadStart = (response: AppServerAPI.Thread.Start.Response, context: ProviderAccount?)
+
     private let client: AppServerClient
+    private let reviewCatalog: ReviewCatalogLookup
     private let threadStartPermissionStrategy: AppServerAPI.Thread.Start.PermissionStrategy
     private let ingestionDiagnosticRecorder: any ReviewIngestionDiagnosticRecording
     private let cleanupRequestTimeout: Duration
@@ -295,12 +303,14 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
 
     package init(
         client: AppServerClient,
+        reviewCatalog: @escaping ReviewCatalogLookup = { _ in (nil, .init()) },
         threadStartPermissionStrategy: AppServerAPI.Thread.Start.PermissionStrategy = .modernPermissions,
         ingestionDiagnosticRecorder: any ReviewIngestionDiagnosticRecording = OSLogReviewIngestionDiagnosticRecorder(),
         cleanupRequestTimeout: Duration = .seconds(30),
         cleanupRequestSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.client = client
+        self.reviewCatalog = reviewCatalog
         self.threadStartPermissionStrategy = threadStartPermissionStrategy
         self.ingestionDiagnosticRecorder = ingestionDiagnosticRecorder
         self.cleanupRequestTimeout = cleanupRequestTimeout
@@ -357,36 +367,73 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         )
     }
 
-    package func readSettings() async throws -> CodexReviewSettings.Snapshot {
+    package func readSettings(
+        for accountKind: CodexReviewBackendModel.Account.Kind? = nil
+    ) async throws -> CodexReviewSettings.Snapshot {
+        try await readSettings { _ in accountKind }
+    }
+
+    package func readSettings(
+        resolveAccount: @MainActor @Sendable (CodexReviewSettings.Snapshot) async throws -> CodexReviewBackendModel.Account.Kind?
+    ) async throws -> CodexReviewSettings.Snapshot {
         _ = try await client.initialize()
-        let response = try await client.send(AppServerAPI.Config.Read.Request())
-        var models = try await readModelCatalog()
-        if models.contains(where: { !$0.serviceTiers.isEmpty }) {
-            let limits: AppServerAPI.Config.RequirementsRequest.Response?
+        let config = try await client.send(AppServerAPI.Config.Read.Request()).config
+        var settings = CodexReviewSettings.Snapshot(
+            model: config.reviewModel?.nilIfEmpty,
+            fallbackModel: config.model?.nilIfEmpty,
+            reasoningEffort: config.modelReasoningEffort.flatMap(CodexReviewSettings.ReasoningEffort.init(rawValue:)),
+            serviceTier: config.serviceTier.map(CodexReviewSettings.ServiceTier.init(rawValue:)),
+            daybreak: config.daybreak
+        )
+        settings.modelProvider = config.activeModelProvider
+        settings.providerAuthentication = config.authentication(for: settings.modelProvider)
+        let accountKind = try await resolveAccount(settings)
+        settings.catalogAccount = .confirmed(accountKind)
+        settings.models = try await readAvailableModels(config: config, account: settings.catalogAccount)
+        settings.catalogDefaultModel = settings.models.first(where: \.isDefault)?.model
+        return settings
+    }
+
+    private func readAvailableModels(
+        config: AppServerAPI.Config.Snapshot,
+        account: CodexReviewSettings.Snapshot.CatalogAccount,
+        modelProvider: String? = nil
+    ) async throws -> [CodexReviewSettings.ModelCatalogItem] {
+        let provider = modelProvider ?? config.activeModelProvider
+        let supportsPrograms = config.supportsCyberAccessPrograms(for: provider)
+        let authentication = config.authentication(for: provider)
+        let requiresAPIKeyForwarding = account == .confirmed(.apiKey) || authentication == .providerCredentials
+            || (account == .unresolved && authentication == .openAI)
+        var models = try await readModelCatalog(modelProvider: provider)
+        let needsProgramRequirements = supportsPrograms && requiresAPIKeyForwarding
+            && models.contains { !$0.supportedCyberAccessPrograms.isEmpty }
+        var limits: AppServerAPI.Config.RequirementsRequest.Response?
+        if needsProgramRequirements || models.contains(where: { !$0.serviceTiers.isEmpty }) {
             do {
                 limits = try await client.send(AppServerAPI.Config.RequirementsRequest())
             } catch JSONRPC.Error.responseError(-32601, _) {
                 limits = nil
             }
-            let independent = limits?.supportsIndependentSpeedModes == true
-            func allows(_ tier: String) -> Bool {
-                response.config.features?.allows(tier, independent: independent) != false
-                    && limits?.requirements?.featureRequirements?.allows(tier, independent: independent) != false
-            }
-            for index in models.indices {
-                for option in models[index].serviceTiers.indices {
-                    let id = models[index].serviceTiers[option].id
-                    models[index].serviceTiers[option].isAvailable = allows(id.rawValue)
-                }
+        }
+        let independent = limits?.supportsIndependentSpeedModes == true
+        let requiredFeatures = limits?.requirements?.featureRequirements
+        let policy: CodexReviewSettings.ModelCatalogItem.ProgramPolicy
+        if !supportsPrograms || (requiresAPIKeyForwarding && requiredFeatures?.apiKeyCyberAccessPrograms == false) {
+            policy = .unavailable
+        } else if requiresAPIKeyForwarding {
+            policy = .apiKey(enabled: config.features?.apiKeyCyberAccessPrograms == true)
+        } else {
+            policy = .enabled
+        }
+        for index in models.indices {
+            models[index].programPolicy = policy
+            for option in models[index].serviceTiers.indices {
+                let tier = models[index].serviceTiers[option].id.rawValue
+                models[index].serviceTiers[option].isAvailable = config.features?.allows(tier, independent: independent) != false
+                    && requiredFeatures?.allows(tier, independent: independent) != false
             }
         }
-        return .init(
-            model: response.config.reviewModel?.nilIfEmpty,
-            fallbackModel: response.config.model?.nilIfEmpty ?? models.first(where: \.isDefault)?.model,
-            reasoningEffort: response.config.modelReasoningEffort.flatMap(CodexReviewSettings.ReasoningEffort.init(rawValue:)),
-            serviceTier: response.config.serviceTier.map(CodexReviewSettings.ServiceTier.init(rawValue:)),
-            models: models
-        )
+        return models
     }
 
     package func applySettings(_ edits: [CodexReviewSettings.Edit]) async throws -> CodexReviewSettings.WriteStatus {
@@ -396,11 +443,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         let response = try await client.send(AppServerAPI.Config.BatchWrite.Request(
             params: .init(edits: changes)
         ))
-        // A deletion can expose a lower-priority value even when Codex reports "ok".
-        guard response.status == "ok", !changes.contains(where: { $0.value == .null }) else {
-            return .requiresRefresh
-        }
-        return .applied
+        return response.status == "ok" ? .applied : .requiresRefresh
     }
 
     package func readAuth() async throws -> CodexReviewBackendModel.Account.Snapshot? {
@@ -487,8 +530,9 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         let control = AppServerReviewControl(client: client)
 
         let thread: AppServerAPI.Thread.Start.Response
+        let threadAccount: ProviderAccount?
         do {
-            thread = try await startReviewThread(request, admission: admission)
+            (thread, threadAccount) = try await startReviewThread(request, admission: admission)
         } catch {
             let failure = Self.startRequestFailure(for: error)
             if case .rejected = failure {
@@ -501,11 +545,10 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             attemptID: attemptID,
             threadID: thread.threadID,
             reviewThreadID: thread.threadID,
-            model: thread.model ?? request.model
+            model: thread.model
         )
         do {
             try await admission.recordPreparedThread(provisionalRun)
-            try await admission.admitReviewStartDispatch(for: provisionalRun)
         } catch {
             let primaryDescription = error.localizedDescription
             do {
@@ -532,25 +575,21 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         control.recordThreadStarted(threadID: thread.threadID)
 
         let review: AppServerAPI.Turn.Start.Response
+        let turnAccount: ProviderAccount?
         reviewStartRoutingAttemptIDs.insert(provisionalRun.attemptID)
         reviewStartRequestsInFlight += 1
         do {
-            review = try await startReviewTurn(
+            (review, turnAccount) = try await startReviewTurn(
                 threadID: thread.threadID,
+                modelProvider: thread.modelProvider,
+                previousAccount: threadAccount,
                 request: request,
                 invocation: invocation,
                 provisionalRun: provisionalRun,
                 admission: admission
             )
         } catch {
-            let failure = Self.startRequestFailure(for: error)
-            if case .rejected = failure {
-                try await admission.recordReviewStartRejected(failure, for: provisionalRun)
-            } else if let protocolFailure = Self.protocolFailure(for: error) {
-                try await admission.recordProtocolTerminal(protocolFailure)
-            } else if let connectionFailure = Self.connectionFailure(for: error) {
-                try await admission.recordConnectionTerminal(connectionFailure)
-            }
+            try await recordTurnStartFailure(error, run: provisionalRun, admission: admission)
             let failureDisposition = await admission.failedReviewStartDisposition(
                 for: provisionalRun
             )
@@ -573,7 +612,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             threadID: thread.threadID,
             turnID: review.turnID,
             reviewThreadID: thread.threadID,
-            model: thread.model ?? request.model
+            model: thread.model,
+            providerAccount: turnAccount
         )
         do {
             try await admission.recordActiveRun(run)
@@ -602,29 +642,143 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         return await session.attempt()
     }
 
+    private func recordTurnStartFailure(
+        _ error: any Error,
+        run: CodexReviewBackendModel.Review.Run,
+        admission: ReviewStartAdmission
+    ) async throws {
+        // Policy lookup can fail before turn/start has been dispatched.
+        guard case .startingReview(_, .outcomeUnknown) = await admission.currentPhase() else { return }
+        let failure = Self.startRequestFailure(for: error)
+        if case .rejected = failure {
+            try await admission.recordReviewStartRejected(failure, for: run)
+        } else if let protocolFailure = Self.protocolFailure(for: error) {
+            try await admission.recordProtocolTerminal(protocolFailure)
+        } else if let connectionFailure = Self.connectionFailure(for: error) {
+            try await admission.recordConnectionTerminal(connectionFailure)
+        }
+    }
+
+    private func reviewAccess(
+        model: String?,
+        daybreak: Bool?,
+        implicitModelJobID: String? = nil,
+        threadID: String? = nil,
+        modelProvider: String? = nil,
+        previousAccount: ProviderAccount? = nil
+    ) async throws -> (model: String?, program: CodexReviewSettings.CyberAccessProgram?, account: ProviderAccount?) {
+        guard daybreak != nil || implicitModelJobID != nil else { return (model, nil, nil) }
+        var account = previousAccount
+        while true {
+            let catalog = try await reviewCatalog(implicitModelJobID)
+            let resolvedModel = implicitModelJobID == nil ? model : catalog.snapshot.catalogDefaultModel
+            var item = catalog.snapshot.models.first { $0.model == resolvedModel }
+            let provider = modelProvider ?? (threadID == nil ? nil : account?.provider) ?? catalog.snapshot.modelProvider
+            if account?.provider != provider {
+                account = .init(provider: provider, resolution: .unresolved)
+            }
+            if provider == catalog.snapshot.modelProvider, case .confirmed = catalog.snapshot.catalogAccount {
+                account = .init(provider: provider, resolution: catalog.snapshot.catalogAccount)
+            }
+            guard let threadID else {
+                return (resolvedModel, item?.cyberAccessProgram(daybreak: daybreak), account)
+            }
+
+            // A resumed thread can still use a different provider's catalog.
+            // Keep the last account confirmed for that provider across retries.
+            let program: CodexReviewSettings.CyberAccessProgram?
+            do {
+                // Omitting an explicit Standard choice can enable Daybreak.
+                let retryStandard = daybreak == false && catalog.snapshot.modelCatalogErrorMessage != nil
+                if provider != catalog.snapshot.modelProvider || retryStandard {
+                    let config = try await client.send(AppServerAPI.Config.Read.Request()).config
+                    if config.supportsCyberAccessPrograms(for: provider) {
+                        // account/read describes only the current default provider.
+                        if provider == config.activeModelProvider {
+                            account = .init(provider: provider, resolution: .confirmed(try await readAuth()?.kind))
+                        }
+                        let models = try await readAvailableModels(
+                            config: config, account: account?.resolution ?? .unresolved, modelProvider: provider
+                        )
+                        item = models.first { $0.model == resolvedModel }
+                    } else {
+                        item = nil
+                    }
+                }
+                program = try await turnProgram(for: item, daybreak: daybreak, threadID: threadID)
+            } catch {
+                guard try await reviewCatalog(nil).revision != catalog.revision else { throw error }
+                continue
+            }
+            if try await reviewCatalog(nil).revision == catalog.revision { return (resolvedModel, program, account) }
+        }
+    }
+
+    private func turnProgram(
+        for item: CodexReviewSettings.ModelCatalogItem?, daybreak: Bool?, threadID: String
+    ) async throws -> CodexReviewSettings.CyberAccessProgram? {
+        guard let item, let daybreak else { return nil }
+        let program = item.cyberAccessProgram(daybreak: daybreak, threadForwarding: true)
+        let standardUnavailable = !daybreak && item.requiresDaybreak
+        if case .apiKey = item.programPolicy, program != nil || standardUnavailable {
+            guard try await allowsAPIKeyPrograms(threadID: threadID) else { return nil }
+        }
+        if standardUnavailable {
+            throw CodexReviewAPI.Error.invalidArguments(
+                "\(item.model) requires Daybreak. Choose Automatic, enable Daybreak, or select a model that supports Standard."
+            )
+        }
+        return program
+    }
+
+    private func allowsAPIKeyPrograms(threadID: String) async throws -> Bool {
+        typealias List = AppServerAPI.ExperimentalFeature.ListRequest
+        var cursor: String?
+        do {
+            repeat {
+                let response = try await client.send(List(params: .init(threadID: threadID, cursor: cursor)))
+                if let feature = response.data.first(where: { $0.name == List.forwardingFeature }) {
+                    return feature.enabled
+                }
+                cursor = response.nextCursor?.nilIfEmpty
+            } while cursor != nil
+            return false
+        } catch JSONRPC.Error.responseError(-32601, _) {
+            return false
+        }
+    }
+
     private func startReviewTurn(
         threadID: String,
+        modelProvider: String?,
+        previousAccount: ProviderAccount?,
         request: CodexReviewBackendModel.Review.Start,
         invocation: AppServerReviewTurnInvocation,
         provisionalRun: CodexReviewBackendModel.Review.Run,
         admission: ReviewStartAdmission
-    ) async throws -> AppServerAPI.Turn.Start.Response {
+    ) async throws -> (response: AppServerAPI.Turn.Start.Response, context: ProviderAccount?) {
         return try await client.sendStartRequest(
             AppServerAPI.Turn.Start.Request(params: .init(
                 threadID: threadID,
                 input: invocation.input,
                 cwd: request.request.cwd
             )),
-            overloadRetryAdmission: { event in
-                switch event {
-                case .rejected(let error):
-                    try await admission.recordReviewStartRejectedForRetry(
-                        Self.startRequestFailure(for: error),
-                        for: provisionalRun
-                    )
-                case .willDispatch:
-                    try await admission.admitReviewStartDispatch(for: provisionalRun)
-                }
+            initialContext: previousAccount,
+            prepareForDispatch: { [self] params, account in
+                var params = params
+                let access = try await reviewAccess(
+                    model: provisionalRun.model, daybreak: request.daybreak, threadID: threadID,
+                    modelProvider: modelProvider, previousAccount: account
+                )
+                params.cyberAccessProgram = access.program
+                try await admission.admitReviewStartDispatch(for: provisionalRun)
+                return (params, access.account)
+            },
+            onOverload: { error in
+                try await admission.recordReviewStartRejectedForRetry(
+                    Self.startRequestFailure(for: error),
+                    for: provisionalRun
+                )
             }
         )
     }
@@ -632,13 +786,13 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
     private func startReviewThread(
         _ request: CodexReviewBackendModel.Review.Start,
         admission: ReviewStartAdmission
-    ) async throws -> AppServerAPI.Thread.Start.Response {
+    ) async throws -> ThreadStart {
         if threadStartPermissionStrategy == .legacySandbox {
             // Deprecated compatibility: installed Codex builds without the app-server v2
             // session-source flag can ignore permissions without failing the request.
             return try await sendThreadStart(AppServerAPI.Thread.Start.Request(
                 params: threadStartParamsWithLegacySandbox(request)
-            ), admission: admission)
+            ), review: request, admission: admission)
         }
         do {
             return try await startReviewThreadWithProfileIDPermissions(
@@ -653,7 +807,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             )
             return try await sendThreadStart(AppServerAPI.Thread.Start.Request(
                 params: threadStartParamsWithLegacySandbox(request)
-            ), admission: admission)
+            ), review: request, admission: admission)
         } catch let error as JSONRPC.Error where Self.shouldRetryThreadStartWithObjectPermissions(error) {
             // Deprecated compatibility: installed Codex builds can require object-shaped
             // permissions while the latest local app-server source accepts a profile ID string.
@@ -670,26 +824,26 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
     private func startReviewThreadWithProfileIDPermissions(
         _ request: CodexReviewBackendModel.Review.Start,
         admission: ReviewStartAdmission
-    ) async throws -> AppServerAPI.Thread.Start.Response {
+    ) async throws -> ThreadStart {
         try await sendThreadStart(AppServerAPI.Thread.Start.Request(
             params: threadStartParams(
                 request,
                 permissions: .profileID(Self.reviewPermissionProfileID)
             )
-        ), admission: admission)
+        ), review: request, admission: admission)
     }
 
     private func startReviewThreadWithProfileSelectionPermissions(
         _ request: CodexReviewBackendModel.Review.Start,
         admission: ReviewStartAdmission
-    ) async throws -> AppServerAPI.Thread.Start.Response {
+    ) async throws -> ThreadStart {
         do {
             return try await sendThreadStart(AppServerAPI.Thread.Start.Request(
                 params: threadStartParams(
                     request,
                     permissions: .profileSelection(.init(id: Self.reviewPermissionProfileID))
                 )
-            ), admission: admission)
+            ), review: request, admission: admission)
         } catch let error as JSONRPC.Error
             where Self.shouldRetryThreadStartWithLegacySandbox(error)
         {
@@ -700,26 +854,40 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             )
             return try await sendThreadStart(AppServerAPI.Thread.Start.Request(
                 params: threadStartParamsWithLegacySandbox(request)
-            ), admission: admission)
+            ), review: request, admission: admission)
         }
     }
 
     private func sendThreadStart(
         _ request: AppServerAPI.Thread.Start.Request,
+        review: CodexReviewBackendModel.Review.Start,
         admission: ReviewStartAdmission
-    ) async throws -> AppServerAPI.Thread.Start.Response {
-        try await admission.admitThreadStartDispatch()
+    ) async throws -> ThreadStart {
         do {
-            return try await client.sendStartRequest(request, overloadRetryAdmission: { event in
-                switch event {
-                case .rejected(let error):
+            let result = try await client.sendStartRequest(
+                request,
+                initialContext: (model: request.params.model, account: ProviderAccount?.none),
+                prepareForDispatch: { [self] params, context in
+                    var params = params
+                    let access = try await reviewAccess(
+                        model: params.model, daybreak: params.daybreakEnabled,
+                        implicitModelJobID: review.usesCatalogDefault ? review.jobID : nil,
+                        previousAccount: context.account
+                    )
+                    params.model = access.model
+                    params.daybreakEnabled = access.program?.isDaybreak
+                    try await admission.admitThreadStartDispatch()
+                    return (params, (model: access.model, account: access.account))
+                },
+                onOverload: { error in
                     try await admission.recordThreadStartRejectedForRetry(
                         Self.startRequestFailure(for: error)
                     )
-                case .willDispatch:
-                    try await admission.admitThreadStartDispatch()
                 }
-            })
+            )
+            var thread = result.response
+            thread.model = thread.model ?? result.context.model
+            return (thread, result.context.account)
         } catch {
             if let protocolFailure = Self.protocolFailure(for: error) {
                 try await admission.recordProtocolTerminal(protocolFailure)
@@ -737,6 +905,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         .init(
             cwd: request.request.cwd,
             model: request.model,
+            daybreakEnabled: request.daybreak,
             ephemeral: false,
             approvalPolicy: "never",
             permissions: permissions,
@@ -749,6 +918,7 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         .init(
             cwd: request.request.cwd,
             model: request.model,
+            daybreakEnabled: request.daybreak,
             ephemeral: false,
             approvalPolicy: "never",
             sandbox: "danger-full-access",
@@ -1051,8 +1221,9 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         // The handoff already owns a terminal source attempt. Restore its thread
         // without deleting analysis or tool results before asking it to continue.
         try await admission.admitRecoveryResumeDispatch(for: interruptedRun)
+        let resumed: AppServerAPI.Thread.Resume.Response
         do {
-            let _: EmptyResponse = try await client.send(
+            resumed = try await client.send(
                 AppServerAPI.Thread.Resume.Request(
                     params: .init(
                         threadID: token.resumeThreadID
@@ -1078,10 +1249,9 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             attemptID: attemptID,
             threadID: interruptedRun.threadID,
             reviewThreadID: token.resumeThreadID,
-            model: interruptedRun.model ?? request.model
+            model: resumed.model ?? interruptedRun.model ?? request.model
         )
         try await admission.recordPreparedRecoveryRun(provisionalRun)
-        try await admission.admitReviewStartDispatch(for: provisionalRun)
 
         let session = AppServerReviewEventSession(
             run: provisionalRun,
@@ -1097,26 +1267,19 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         reviewStartRequestsInFlight += 1
 
         let review: AppServerAPI.Turn.Start.Response
+        let turnAccount: ProviderAccount?
         do {
-            review = try await startReviewTurn(
+            (review, turnAccount) = try await startReviewTurn(
                 threadID: token.resumeThreadID,
+                modelProvider: resumed.modelProvider,
+                previousAccount: interruptedRun.providerAccount,
                 request: request,
                 invocation: invocation,
                 provisionalRun: provisionalRun,
                 admission: admission
             )
         } catch {
-            let failure = Self.startRequestFailure(for: error)
-            if case .rejected = failure {
-                try await admission.recordReviewStartRejected(
-                    failure,
-                    for: provisionalRun
-                )
-            } else if let protocolFailure = Self.protocolFailure(for: error) {
-                try await admission.recordProtocolTerminal(protocolFailure)
-            } else if let connectionFailure = Self.connectionFailure(for: error) {
-                try await admission.recordConnectionTerminal(connectionFailure)
-            }
+            try await recordTurnStartFailure(error, run: provisionalRun, admission: admission)
             reviewStartRequestsInFlight -= 1
             if await admission.failedReviewStartDisposition(for: provisionalRun) == .cleanup {
                 reviewStartRoutingAttemptIDs.remove(provisionalRun.attemptID)
@@ -1132,7 +1295,8 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
             threadID: interruptedRun.threadID,
             turnID: review.turnID,
             reviewThreadID: token.resumeThreadID,
-            model: interruptedRun.model ?? request.model
+            model: resumed.model ?? interruptedRun.model ?? request.model,
+            providerAccount: turnAccount
         )
         do {
             try await admission.recordActiveRun(recoveredRun)
@@ -2103,12 +2267,12 @@ package actor AppServerCodexReviewBackend: CodexReviewBackend {
         }
     }
 
-    private func readModelCatalog() async throws -> [CodexReviewSettings.ModelCatalogItem] {
+    private func readModelCatalog(modelProvider: String) async throws -> [CodexReviewSettings.ModelCatalogItem] {
         var cursor: String?
         var models: [CodexReviewSettings.ModelCatalogItem] = []
         repeat {
             let response = try await client.send(AppServerAPI.Model.List.Request(
-                params: .init(cursor: cursor, includeHidden: true)
+                params: .init(modelProvider: modelProvider, cursor: cursor, includeHidden: true)
             ))
             models.append(contentsOf: response.data)
             cursor = response.nextCursor?.nilIfEmpty
@@ -3281,6 +3445,8 @@ private extension AppServerAPI.Config.Edit {
             self.init(keyPath: "model_reasoning_effort", value: effort.map { .string($0.rawValue) } ?? .null)
         case .serviceTier(let tier):
             self.init(keyPath: "service_tier", value: tier.map { .string($0.isFast ? "fast" : $0.rawValue) } ?? .null)
+        case .daybreak(let enabled):
+            self.init(keyPath: "daybreak", value: enabled.map(AppServerAPI.Config.Value.bool) ?? .null)
         }
     }
 }

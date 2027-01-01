@@ -3,11 +3,6 @@ import OSLog
 
 private let logger = Logger(subsystem: "CodexReviewKit", category: "app-server-client")
 
-package enum AppServerOverloadRetryAdmissionEvent: Sendable {
-    case rejected(JSONRPC.Error)
-    case willDispatch
-}
-
 package struct AppServerStartRequestFailure: LocalizedError, Equatable, Sendable {
     package enum Stage: String, Equatable, Sendable {
         case transport
@@ -123,19 +118,21 @@ package actor AppServerClient {
         )
     }
 
-    package func sendStartRequest<Request: AppServerAPI.Request>(
+    package func sendStartRequest<Request: AppServerAPI.Request, Context: Sendable>(
         _ request: Request,
-        overloadRetryAdmission: @escaping @Sendable (
-            AppServerOverloadRetryAdmissionEvent
-        ) async throws -> Void
-    ) async throws -> Request.Response {
+        initialContext: Context,
+        prepareForDispatch: @escaping @Sendable (Request.Params, Context) async throws -> (Request.Params, Context),
+        onOverload: @escaping @Sendable (JSONRPC.Error) async throws -> Void
+    ) async throws -> (response: Request.Response, context: Context) {
         try await performSend(
             method: Request.method,
             params: request.params,
             responseType: Request.Response.self,
             scope: request.scope,
             failureKind: .start,
-            overloadRetryAdmission: overloadRetryAdmission
+            initialContext: initialContext,
+            prepareForDispatch: prepareForDispatch,
+            onOverload: onOverload
         )
     }
 
@@ -148,8 +145,9 @@ package actor AppServerClient {
             responseType: Request.Response.self,
             scope: request.scope,
             failureKind: .cleanup,
-            overloadRetryAdmission: nil
-        )
+            initialContext: (),
+            prepareForDispatch: { ($0, $1) }
+        ).response
     }
 
     package func send<Params: Encodable & Sendable, Response: Decodable & Sendable>(
@@ -164,22 +162,28 @@ package actor AppServerClient {
             responseType: responseType,
             scope: scope,
             failureKind: .none,
-            overloadRetryAdmission: nil
-        )
+            initialContext: (),
+            prepareForDispatch: { ($0, $1) }
+        ).response
     }
 
-    private func performSend<Params: Encodable & Sendable, Response: Decodable & Sendable>(
+    private func performSend<Params: Encodable & Sendable, Response: Decodable & Sendable, Context: Sendable>(
         method: String,
         params: Params,
         responseType: Response.Type,
         scope: AppServerAPI.RequestScope?,
         failureKind: FailureKind,
-        overloadRetryAdmission: (@Sendable (AppServerOverloadRetryAdmissionEvent) async throws -> Void)?
-    ) async throws -> Response {
+        initialContext: Context,
+        prepareForDispatch: @escaping @Sendable (Params, Context) async throws -> (Params, Context),
+        onOverload: (@Sendable (JSONRPC.Error) async throws -> Void)? = nil
+    ) async throws -> (response: Response, context: Context) {
         try await serializer.run(scope: scope) { [transport, encoder, decoder, self] in
-            let encodedParams = try encoder.encode(params)
             var retryAttempt = 0
+            var context = initialContext
             while true {
+                let dispatchParams: Params
+                (dispatchParams, context) = try await prepareForDispatch(params, context)
+                let encodedParams = try encoder.encode(dispatchParams)
                 let requestID = await self.allocateRequestID()
                 // Request params can contain credentials, including account/login/start API keys.
                 // Keep diagnostics to request identity and method rather than payload values.
@@ -235,7 +239,7 @@ package actor AppServerClient {
                         }
                     }
                     logger.debug("JSON-RPC response \(requestID, privacy: .public) <- \(method, privacy: .public)")
-                    return response
+                    return (response, context)
                 } catch let error as JSONRPC.Error {
                     guard Self.isAppServerOverload(error),
                           let delay = overloadRetryDelay(retryAttempt)
@@ -243,15 +247,10 @@ package actor AppServerClient {
                         logger.error("JSON-RPC request \(requestID, privacy: .public) failed for \(method, privacy: .public): \(error.localizedDescription, privacy: .public)")
                         throw error
                     }
-                    if let overloadRetryAdmission {
-                        try await overloadRetryAdmission(.rejected(error))
-                    }
+                    try await onOverload?(error)
                     retryAttempt += 1
                     logger.warning("JSON-RPC request \(requestID, privacy: .public) overloaded for \(method, privacy: .public); retrying in \(String(describing: delay), privacy: .public)")
                     try await retrySleep(delay)
-                    if let overloadRetryAdmission {
-                        try await overloadRetryAdmission(.willDispatch)
-                    }
                 } catch {
                     logger.error("JSON-RPC request \(requestID, privacy: .public) failed for \(method, privacy: .public): \(error.localizedDescription, privacy: .public)")
                     throw error

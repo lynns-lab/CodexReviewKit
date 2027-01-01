@@ -7534,6 +7534,7 @@ final class BlockingSettingsBackend: PreviewCodexReviewStoreBackend {
     private(set) var modelUpdateCalls: [String?] = []
     private(set) var reasoningUpdateCalls: [CodexReviewSettings.ReasoningEffort?] = []
     private(set) var serviceTierUpdateCalls: [CodexReviewSettings.ServiceTier?] = []
+    private(set) var daybreakUpdateCalls: [Bool?] = []
 
     private var shouldBlockNextRefresh = false
     private var shouldBlockNextModelUpdate = false
@@ -7588,6 +7589,8 @@ final class BlockingSettingsBackend: PreviewCodexReviewStoreBackend {
             }
         case .serviceTier(let tier):
             serviceTierUpdateCalls.append(tier)
+        case .daybreak(let enabled):
+            daybreakUpdateCalls.append(enabled)
         case nil:
             Issue.record("Empty settings write")
         }

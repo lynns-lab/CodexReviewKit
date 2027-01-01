@@ -173,6 +173,29 @@ struct CodexReviewStoreCommandTests {
         #expect(await backend.recordedCommands().isEmpty)
     }
 
+    @Test func cancellingCatalogBlockedReviewLetsAutomaticReviewStart() async throws {
+        let backend = FakeCodexReviewBackend(settings: .init(model: "configured", daybreak: true))
+        let store = CodexReviewStore.makeTestingStore(
+            backend: TestingCodexReviewStoreBackend(reviewBackend: backend)
+        )
+        try await withStoreCommandTestCleanup(backend: backend, store: store) {
+            await store.refreshSettings()
+            let refresh = store.beginModelCatalogRefresh()
+            defer { store.finishModelCatalogRefresh(refresh) }
+            let request = CodexReviewAPI.Start.Request(cwd: "/tmp/project", target: .uncommittedChanges)
+            let first = try await store.startReview(sessionID: "first", request: request, waitTimeout: .zero)
+            await store.updateSettingsDaybreak(nil)
+            let second = try await store.startReview(sessionID: "second", request: request, waitTimeout: .zero)
+            #expect(first.core.lifecycle.status == .queued)
+            #expect(second.core.lifecycle.status == .queued)
+            _ = try await store.cancelReview(jobID: first.jobID, sessionID: "first")
+            try await backend.waitForStartReview(timeout: .seconds(2))
+            #expect(store.isRefreshingModelCatalog)
+            await backend.yield(.completedReview(summary: "Done", text: "No findings."))
+            _ = try await store.awaitReview(sessionID: "second", jobID: second.jobID, timeout: .seconds(2))
+        }
+    }
+
     @Test func closingOneSessionOnlyCancelsItsQueuedReviews() async throws {
         let backend = FakeCodexReviewBackend()
         let store = CodexReviewStore.makeTestingStore(
@@ -1535,7 +1558,14 @@ struct CodexReviewStoreCommandTests {
             reviewThreadID: "review-thread-1",
             model: "gpt-5"
         )
-        let backend = FakeCodexReviewBackend(nextRun: initialRun)
+        var model = CodexReviewSettings.ModelCatalogItem(
+            id: "gpt-5", model: "gpt-5", displayName: "GPT-5", hidden: false,
+            supportedReasoningEfforts: [], defaultReasoningEffort: .medium, supportedServiceTiers: [],
+            supportedCyberAccessPrograms: [.standard, .daybreakBlue]
+        )
+        let backend = FakeCodexReviewBackend(
+            settings: .init(model: model.model, daybreak: true, models: [model]), nextRun: initialRun
+        )
         await backend.setNextRecoveredRun(recoveredRun)
         let storeBackend = TestingCodexReviewStoreBackend(reviewBackend: backend)
         let sleepStarted = AsyncGate()
@@ -1578,8 +1608,15 @@ struct CodexReviewStoreCommandTests {
                 if case .interruptReviewAdmission = $0 { true } else { false }
             } == false)
 
+            model.supportedCyberAccessPrograms = [.standard, .daybreakRed]
+            await backend.setSettingsSnapshot(.init(model: model.model, daybreak: false, models: [model]))
+            await store.refreshSettings()
             await sleepRelease.open()
             try await backend.waitForResumeReviewRecovery(timeout: .seconds(2))
+            #expect(await backend.recordedCommands().contains { command in
+                guard case .resumeReviewRecoveryHandoff(_, let request) = command else { return false }
+                return request.model == "gpt-5" && request.daybreak == true
+            })
             try #require(await waitForRunAttemptActivation(store: store, run: recoveredRun))
             await backend.yield(
                 .completedReview(summary: "Succeeded.", text: "recovered review"),

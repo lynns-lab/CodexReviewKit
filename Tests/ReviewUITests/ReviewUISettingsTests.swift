@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @_spi(Testing) @testable import CodexReview
 @_spi(PreviewSupport) @testable import ReviewUI
@@ -85,6 +86,77 @@ struct ReviewUISettingsTests {
         #expect(store.settings.selectedReasoningEffort == nil)
         #expect(store.settings.selectedServiceTier == nil)
         #expect(store.settings.effectiveReasoningEffort == .medium)
+    }
+
+    @Test func daybreakAndTierChoicesFollowTheEffectiveModel() async throws {
+        var snapshot = makeSettingsSnapshot(model: nil, fallbackModel: "gpt-5.4", serviceTier: nil)
+        let red = try #require(snapshot.models.firstIndex { $0.model == "gpt-5.3-codex" })
+        snapshot.models[red].supportedCyberAccessPrograms = [.daybreakRed]
+        let backend = BlockingSettingsBackend(snapshot: snapshot)
+        let store = CodexReviewStore.makeTestingStore(backend: backend)
+        let settings = store.settings
+        let status = StatusView(store: store)
+        let menu = NSHostingMenu(rootView: status.daybreakPicker)
+        #expect(settings.effectiveCyberAccessProgram == nil)
+        let blue = try #require(menu.items.first { $0.title == "Daybreak Blue" })
+        #expect(menu.items.contains { $0.title == "Standard" })
+        #expect(settings.availableServiceTiers.map(\.id) == [.fast])
+
+        let action = try #require(blue.action)
+        try #require(NSApplication.shared.sendAction(action, to: blue.target, from: blue))
+        try await waitForCondition { settings.effectiveCyberAccessProgram == .daybreakBlue }
+        await store.updateSettingsModel("gpt-5.4-mini")
+        let unsupportedMenu = NSHostingMenu(rootView: status.daybreakPicker)
+        #expect(!unsupportedMenu.items.contains { $0.title == "Daybreak Blue" })
+        #expect(unsupportedMenu.items.contains { $0.title == "Automatic" })
+        #expect(settings.effectiveCyberAccessProgram == nil)
+        #expect(settings.availableServiceTiers.isEmpty)
+
+        await store.updateSettingsModel("gpt-5.3-codex")
+        #expect(settings.effectiveCyberAccessProgram == .daybreakRed)
+        let redMenu = NSHostingMenu(rootView: status.daybreakPicker)
+        #expect(redMenu.items.contains { $0.title == "Daybreak Red" && $0.state == .on })
+        #expect(settings.availableServiceTiers.map(\.id) == [.fast, .flex])
+        await store.clearSettingsModelOverride()
+        #expect(settings.effectiveCyberAccessProgram == .daybreakBlue)
+        await store.updateSettingsDaybreak(false)
+        await store.refreshSettings()
+        #expect(settings.effectiveCyberAccessProgram == .standard)
+        await store.updateSettingsModel("gpt-5.3-codex")
+        let requiredMenu = NSHostingMenu(rootView: status.daybreakPicker)
+        requiredMenu.update()
+        let unavailable = try #require(requiredMenu.items.first { $0.title == "Standard (Unavailable)" })
+        #expect(unavailable.state == .on)
+        #expect(!unavailable.isEnabled)
+        backend.currentSettingsSnapshot.models[red].programPolicy = .apiKey(enabled: false)
+        await store.refreshSettings()
+        #expect(NSHostingMenu(rootView: status.daybreakPicker).items.contains { $0.title == "Automatic" })
+        backend.currentSettingsSnapshot.models[red].supportedCyberAccessPrograms = [.standard, .daybreakRed]
+        backend.currentSettingsSnapshot.daybreak = true
+        await store.refreshSettings()
+        let restrictedMenu = NSHostingMenu(rootView: status.daybreakPicker)
+        #expect(!restrictedMenu.items.contains { $0.title == "Daybreak Red" })
+        let automatic = try #require(restrictedMenu.items.first { $0.title == "Automatic" })
+        let reset = try #require(automatic.action)
+        try #require(NSApplication.shared.sendAction(reset, to: automatic.target, from: automatic))
+        try await waitForCondition { backend.daybreakUpdateCalls.count == 3 }
+        #expect(settings.selectedDaybreak == nil)
+        #expect(settings.effectiveCyberAccessProgram == nil)
+        #expect(backend.daybreakUpdateCalls == [true, false, nil])
+    }
+
+    @Test func savedStandardCanBeClearedWithoutCatalogMetadata() async throws {
+        var snapshot = makeSettingsSnapshot(model: "unlisted-model")
+        snapshot.daybreak = false
+        let backend = BlockingSettingsBackend(snapshot: snapshot)
+        let store = CodexReviewStore.makeTestingStore(backend: backend)
+        let status = StatusView(store: store)
+        let menu = NSHostingMenu(rootView: status.daybreakPicker)
+        let automatic = try #require(menu.items.first { $0.title == "Automatic" })
+        let action = try #require(automatic.action)
+        try #require(NSApplication.shared.sendAction(action, to: automatic.target, from: automatic))
+        try await waitForCondition { backend.daybreakUpdateCalls == [nil] }
+        #expect(NSHostingMenu(rootView: status.daybreakPicker).items.isEmpty)
     }
 
     @Test func settingsStoreKeepsCurrentHiddenModelVisible() {

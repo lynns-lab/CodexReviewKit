@@ -4,7 +4,8 @@ import Foundation
 package final class QueuedReviewStart {
     package let ordinal: UInt64
     package let request: CodexReviewAPI.Start.Request
-    package let model: String?
+    let selection: CodexReviewSettingsService.ReviewSelection
+    var daybreak: Bool? { selection.daybreak }
     package let admission: ReviewStartAdmission
     private enum Dispatch {
         case pending
@@ -13,10 +14,15 @@ package final class QueuedReviewStart {
     private var dispatch = Dispatch.pending
     private var dispatchWaiters: [CheckedContinuation<Void, Never>] = []
 
-    package init(ordinal: UInt64, request: CodexReviewAPI.Start.Request, model: String?, admission: ReviewStartAdmission) {
+    package init(
+        ordinal: UInt64,
+        request: CodexReviewAPI.Start.Request,
+        selection: CodexReviewSettingsService.ReviewSelection,
+        admission: ReviewStartAdmission
+    ) {
         self.ordinal = ordinal
         self.request = request
-        self.model = model
+        self.selection = selection
         self.admission = admission
     }
 
@@ -50,6 +56,7 @@ extension CodexReviewStore {
 
     private var nextQueuedReviewStart: (id: String, start: QueuedReviewStart)? {
         guard let next = queuedReviewStarts.min(by: { $0.value.ordinal < $1.value.ordinal }),
+              !next.value.selection.needsModelCatalog || !isRefreshingModelCatalog,
               historyStartReceipts.values.contains(where: { $0.ordinal < next.value.ordinal }) == false
         else { return nil }
         return (next.key, next.value)
@@ -90,7 +97,7 @@ extension CodexReviewStore {
                 preparationFailure = error
             }
             guard !reviewStartsAreSuspended, !applicationShutdownRequested, !Task.isCancelled,
-                  queuedReviewStarts[next.id] === next.start else { continue }
+                  nextQueuedReviewStart?.start === next.start else { continue }
             queuedReviewStarts.removeValue(forKey: next.id)
             var dispatchedWorker: Task<Void, Never>?
             defer { next.start.finishDispatch(worker: dispatchedWorker) }
@@ -98,10 +105,11 @@ extension CodexReviewStore {
             do {
                 if let preparationFailure { throw preparationFailure }
                 let startedAt = clock.now()
+                job.core.run.model = next.start.selection.model(in: backend.currentSettingsSnapshot)
                 job.core.lifecycle.start(at: startedAt)
                 job.core.output.summary = "Review started."
                 do {
-                    try await persistReviewExecutionStart(id: next.id, at: startedAt)
+                    try await persistReviewExecutionStart(id: next.id, model: job.core.run.model, at: startedAt)
                 } catch {
                     // The durable job is still queued when its execution-start write fails.
                     job.core.lifecycle.startedAt = nil
@@ -114,10 +122,7 @@ extension CodexReviewStore {
                 }
                 guard let worker = makeReviewWorker(
                     jobID: job.id,
-                    sessionID: job.sessionID,
-                    request: next.start.request,
-                    effectiveModel: next.start.model,
-                    admission: next.start.admission
+                    start: next.start
                 ) else { throw CancellationError() }
                 reviewWorkerTasks[job.id] = worker
                 dispatchedWorker = worker
@@ -141,12 +146,12 @@ extension CodexReviewStore {
         }
     }
 
-    private func persistReviewExecutionStart(id: String, at date: Date) async throws {
+    func persistReviewExecutionStart(id: String, model: String?, at date: Date) async throws {
         let persistence = historyPersistence
         guard let receipt = historyMutationCoordinator.enqueue(
             intent: id,
             prepare: { $0 },
-            operation: { id in try await persistence.recordExecutionStarted(id: id, at: date) },
+            operation: { id in try await persistence.recordExecutionStarted(id: id, model: model, at: date) },
             apply: { [weak self] _, result in
                 if case .failure(let error) = result {
                     self?.publishReviewHistoryFailure(error)

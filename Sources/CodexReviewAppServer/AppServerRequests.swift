@@ -23,6 +23,7 @@ package enum AppServerAPI {
     package enum Model {
         package enum List {}
     }
+    package enum ExperimentalFeature {}
     package enum Auth {
         package enum Read {}
     }
@@ -148,6 +149,7 @@ package extension AppServerAPI.Thread.Start {
 struct Params: Codable, Equatable, Sendable {
     package var cwd: String
     package var model: String?
+    package var daybreakEnabled: Bool?
     package var ephemeral: Bool?
     package var approvalPolicy: String?
     package var sandbox: String?
@@ -159,6 +161,7 @@ struct Params: Codable, Equatable, Sendable {
     package init(
         cwd: String,
         model: String? = nil,
+        daybreakEnabled: Bool? = nil,
         ephemeral: Bool? = nil,
         approvalPolicy: String? = nil,
         sandbox: String? = nil,
@@ -168,6 +171,7 @@ struct Params: Codable, Equatable, Sendable {
     ) {
         self.cwd = cwd
         self.model = model
+        self.daybreakEnabled = daybreakEnabled
         self.ephemeral = ephemeral
         self.approvalPolicy = approvalPolicy
         self.sandbox = sandbox
@@ -250,31 +254,35 @@ package extension AppServerAPI.Thread.Start {
 struct Response: Codable, Equatable, Sendable {
     package var threadID: String
     package var model: String?
+    package var modelProvider: String?
 
     enum CodingKeys: String, CodingKey {
         case thread
-        case model
+        case model, modelProvider
     }
 
     private struct Thread: Codable, Equatable, Sendable {
         var id: String
     }
 
-    package init(threadID: String, model: String? = nil) {
+    package init(threadID: String, model: String? = nil, modelProvider: String? = nil) {
         self.threadID = threadID
         self.model = model
+        self.modelProvider = modelProvider
     }
 
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.threadID = try container.decode(Thread.self, forKey: .thread).id
         self.model = try container.decodeIfPresent(String.self, forKey: .model)
+        self.modelProvider = try container.decodeIfPresent(String.self, forKey: .modelProvider)
     }
 
     package func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(Thread(id: threadID), forKey: .thread)
         try container.encodeIfPresent(model, forKey: .model)
+        try container.encodeIfPresent(modelProvider, forKey: .modelProvider)
     }
 }
 }
@@ -403,27 +411,29 @@ struct Params: Codable, Equatable, Sendable {
     package var threadID: String
     package var input: [AppServerAPI.Turn.Start.UserInput]
     package var cwd: String
+    package var cyberAccessProgram: CodexReviewSettings.CyberAccessProgram?
 
     enum CodingKeys: String, CodingKey {
         case threadID = "threadId"
         case input
         case cwd
+        case cyberAccessProgram
     }
 
     package init(threadID: String, prompt: String, cwd: String) {
-        self.threadID = threadID
-        self.input = [.text(prompt)]
-        self.cwd = cwd
+        self.init(threadID: threadID, input: [.text(prompt)], cwd: cwd)
     }
 
     package init(
         threadID: String,
         input: [AppServerAPI.Turn.Start.UserInput],
-        cwd: String
+        cwd: String,
+        cyberAccessProgram: CodexReviewSettings.CyberAccessProgram? = nil
     ) {
         self.threadID = threadID
         self.input = input
         self.cwd = cwd
+        self.cyberAccessProgram = cyberAccessProgram
     }
 }
 }
@@ -530,8 +540,16 @@ struct Params: Codable, Equatable, Sendable {
 
 
 package extension AppServerAPI.Thread.Resume {
+struct Response: Decodable, Sendable {
+    package var model: String?
+    package var modelProvider: String?
+}
+}
+
+
+package extension AppServerAPI.Thread.Resume {
 struct Request: AppServerAPI.Request {
-    package typealias Response = EmptyResponse
+    package typealias Response = AppServerAPI.Thread.Resume.Response
 
     package static let method = "thread/resume"
     package var params: AppServerAPI.Thread.Resume.Params
@@ -679,16 +697,62 @@ struct Snapshot: Codable, Equatable, Sendable {
     package var reviewModel: String?
     package var modelReasoningEffort: String?
     package var serviceTier: String?
+    package var daybreak: Bool?
 
-    package var features: SpeedFeatures?
+    package var features: Features?
+    private var modelProvider: String?
+    private var modelProviders: [String: Provider]?
 
-    package struct SpeedFeatures: Codable, Equatable, Sendable {
+    // Provider credentials may not appear in account/read. Discard their values
+    // during decoding, including the command arguments and bearer token.
+    private struct Provider: Codable, Equatable, Sendable {
+        struct Presence: Codable, Equatable, Sendable {
+            init(from _: any Decoder) {}
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case auth, capabilities
+            case requiresOpenAIAuth = "requires_openai_auth"
+            case envKey = "env_key"
+            case bearerToken = "experimental_bearer_token"
+        }
+
+        struct Capabilities: Codable, Equatable, Sendable {
+            let cyberAccessPrograms: Bool?
+            enum CodingKeys: String, CodingKey {
+                case cyberAccessPrograms = "cyber_access_programs"
+            }
+        }
+        let auth: Presence?
+        let requiresOpenAIAuth: Bool?
+        let envKey: Presence?
+        let bearerToken: Presence?
+        let capabilities: Capabilities?
+    }
+
+    var activeModelProvider: String { modelProvider ?? "openai" }
+
+    func supportsCyberAccessPrograms(for provider: String) -> Bool {
+        modelProviders?[provider]?.capabilities?.cyberAccessPrograms ?? (provider == "openai")
+    }
+
+    func authentication(for provider: String) -> CodexReviewSettings.Snapshot.ProviderAuthentication {
+        let configured = modelProviders?[provider]
+        if configured?.auth != nil || configured?.envKey != nil || configured?.bearerToken != nil {
+            return .providerCredentials
+        }
+        return (configured?.requiresOpenAIAuth ?? (provider == "openai")) ? .openAI : .unspecified
+    }
+
+    package struct Features: Codable, Equatable, Sendable {
         package var fastMode: Bool?
         package var ultrafastMode: Bool?
+        package var apiKeyCyberAccessPrograms: Bool?
 
         enum CodingKeys: String, CodingKey {
             case fastMode = "fast_mode"
             case ultrafastMode = "ultrafast_mode"
+            case apiKeyCyberAccessPrograms = "api_key_cyber_access_programs"
         }
 
         func allows(_ tier: String, independent: Bool) -> Bool {
@@ -704,8 +768,11 @@ struct Snapshot: Codable, Equatable, Sendable {
         case features
         case model
         case reviewModel = "review_model"
+        case modelProvider = "model_provider"
+        case modelProviders = "model_providers"
         case modelReasoningEffort = "model_reasoning_effort"
         case serviceTier = "service_tier"
+        case daybreak
     }
 
     package init(
@@ -713,17 +780,47 @@ struct Snapshot: Codable, Equatable, Sendable {
         reviewModel: String? = nil,
         modelReasoningEffort: String? = nil,
         serviceTier: String? = nil,
-        features: SpeedFeatures? = nil
+        daybreak: Bool? = nil,
+        features: Features? = nil
     ) {
         self.model = model
         self.reviewModel = reviewModel
         self.modelReasoningEffort = modelReasoningEffort
         self.serviceTier = serviceTier
+        self.daybreak = daybreak
         self.features = features
     }
 }
 }
 
+
+extension AppServerAPI.ExperimentalFeature {
+    struct ListRequest: AppServerAPI.Request {
+        static let method = "experimentalFeature/list"
+        static let forwardingFeature = "api_key_cyber_access_programs"
+        let params: Params
+
+        struct Params: Encodable {
+            let threadID: String
+            let cursor: String?
+            let names = [ListRequest.forwardingFeature]
+
+            enum CodingKeys: String, CodingKey {
+                case threadID = "threadId"
+                case cursor, names
+            }
+        }
+
+        struct Response: Decodable {
+            struct Feature: Decodable {
+                let name: String
+                let enabled: Bool
+            }
+            let data: [Feature]
+            let nextCursor: String?
+        }
+    }
+}
 
 extension AppServerAPI.Config {
     struct RequirementsRequest: AppServerAPI.Request {
@@ -732,7 +829,7 @@ extension AppServerAPI.Config {
 
         struct Response: Decodable {
             struct Requirements: Decodable {
-                let featureRequirements: Snapshot.SpeedFeatures?
+                let featureRequirements: Snapshot.Features?
             }
 
             let requirements: Requirements?
@@ -757,15 +854,17 @@ struct Request: AppServerAPI.Request {
 package extension AppServerAPI.Config {
 enum Value: Encodable, Equatable, Sendable {
     case string(String)
+    case bool(Bool)
     case null
 
     package func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
         switch self {
         case .string(let value):
-            var container = encoder.singleValueContainer()
+            try container.encode(value)
+        case .bool(let value):
             try container.encode(value)
         case .null:
-            var container = encoder.singleValueContainer()
             try container.encodeNil()
         }
     }
@@ -847,15 +946,18 @@ struct Request: AppServerAPI.Request {
 
 package extension AppServerAPI.Model.List {
 struct Params: Codable, Equatable, Sendable {
+    package var modelProvider: String?
     package var cursor: String?
     package var limit: Int?
     package var includeHidden: Bool?
 
     package init(
+        modelProvider: String? = nil,
         cursor: String? = nil,
         limit: Int? = nil,
         includeHidden: Bool? = nil
     ) {
+        self.modelProvider = modelProvider
         self.cursor = cursor
         self.limit = limit
         self.includeHidden = includeHidden

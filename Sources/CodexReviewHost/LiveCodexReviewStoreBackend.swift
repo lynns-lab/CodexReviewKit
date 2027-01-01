@@ -399,12 +399,12 @@ public extension CodexReviewStore {
                 mcpPortOwnerResolver: mcpPortOwnerResolver,
                 mcpHTTPServerBindChecker: mcpHTTPServerBindChecker,
                 shutdownCleanupTimeout: shutdownCleanupTimeout,
-                appServerRuntimeFactory: { codexHomeURL, executableURL in
+                appServerRuntimeFactory: { codexHomeURL, executableURL, reviewCatalog in
                     let transport = try await resolvedTransportFactory(codexHomeURL, executableURL)
                     let client = AppServerClient(transport: transport)
                     return .init(
                         client: client,
-                        backend: AppServerCodexReviewBackend(client: client)
+                        backend: AppServerCodexReviewBackend(client: client, reviewCatalog: reviewCatalog)
                     )
                 }
             ),
@@ -732,7 +732,11 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         CheckedContinuation<Void, Never>
     )] = []
     private var authNotificationTask: Task<Void, Never>?
-    private var settingsSnapshot = CodexReviewSettings.Snapshot()
+    private(set) var currentSettingsSnapshot = CodexReviewSettings.Snapshot()
+    private enum CatalogRead {
+        case idle, reading, invalidated
+    }
+    private var catalogRead: CatalogRead = .idle
     private let codexHomeURL: URL
     private let mcpHTTPServerConfiguration: CodexReviewMCPHTTPServer.Configuration
     private let nativeAuthenticationConfiguration: CodexReviewNativeAuthentication.Configuration?
@@ -824,10 +828,6 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         true
     }
 
-    var initialSettingsSnapshot: CodexReviewSettings.Snapshot {
-        settingsSnapshot
-    }
-
     private static func codexHomeURL(
         runtimePreferences: CodexReviewRuntime.Preferences,
         environment: [String: String]
@@ -913,7 +913,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
     }
 
     private static func makeAppServerRuntimeFactory() -> ResolvedAppServerRuntimeFactory {
-        { codexHomeURL, executableURL in
+        { codexHomeURL, executableURL, reviewCatalog in
             let processRuntime = try await Task.detached(priority: .userInitiated) {
                 // The configuration probe can wait on `codex app-server --help`; keep it off the MainActor.
                 let configuration = AppServerProcessTransport.Configuration(
@@ -931,6 +931,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 client: client,
                 backend: AppServerCodexReviewBackend(
                     client: client,
+                    reviewCatalog: reviewCatalog,
                     threadStartPermissionStrategy: processRuntime.threadStartPermissionStrategy
                 )
             )
@@ -1050,7 +1051,11 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             executable = try await resolveExecutable()
         }
         try Task.checkCancellation()
-        return (try await appServerRuntimeFactory(home, executable.url), executable)
+        let runtime = try await appServerRuntimeFactory(home, executable.url) { [weak self] implicitModelJobID in
+            guard let store = self?.attachedStore else { throw CancellationError() }
+            return try await store.reviewCatalog(resolvingDefaultFor: implicitModelJobID)
+        }
+        return (runtime, executable)
     }
 
     func confirmFailedPreparationClosed() async throws {
@@ -1069,7 +1074,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         do {
             let authNotificationStream = await runtime.client.notificationStream()
             let authentication = try await runtime.backend.readAuth()
-            let settings = try await runtime.backend.readSettings()
+            let settings = try await runtime.backend.readSettings(for: authentication?.kind)
             let handle = LiveRuntimeLifecycleHandle(
                 owner: self,
                 executable: executable,
@@ -1159,7 +1164,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         acceptsRuntimeRequests = false
         client = handle.client
         appServerBackend = handle.backend
-        settingsSnapshot = handle.snapshot.settings
+        currentSettingsSnapshot = handle.snapshot.settings
         resetPrimaryAuthNotificationRouting()
     }
 
@@ -1320,23 +1325,99 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
 
     func waitUntilStopped() async {}
 
+    private func invalidateModelCatalog(errorMessage: String? = nil) {
+        currentSettingsSnapshot.models.removeAll()
+        if errorMessage != nil {
+            currentSettingsSnapshot.catalogDefaultModel = nil
+            currentSettingsSnapshot.catalogAccount = .unresolved
+        }
+        currentSettingsSnapshot.catalogState = errorMessage.map { .failed($0) } ?? .invalidated
+        if catalogRead == .idle, errorMessage == nil {
+            attachedStore?.requestModelCatalogRefresh(onlyIfInvalidated: true)
+            return
+        }
+        if catalogRead != .idle { catalogRead = .invalidated }
+        attachedStore?.settings.invalidateModelCatalog(
+            fallbackModel: currentSettingsSnapshot.fallbackModel, errorMessage: errorMessage
+        )
+    }
+
     func refreshSettings() async throws -> CodexReviewSettings.Snapshot {
         guard activeRuntimeHandle != nil, let appServerBackend else {
-            return settingsSnapshot
+            return currentSettingsSnapshot
         }
-        settingsSnapshot = try await appServerBackend.readSettings()
-        return settingsSnapshot
+        let refresh = attachedStore?.beginModelCatalogRefresh()
+        defer {
+            catalogRead = .idle
+            if let refresh { attachedStore?.finishModelCatalogRefresh(refresh) }
+        }
+        // Settings reads are serialized. A notification during this read must be
+        // consumed here, before the caller validates any dependent edits.
+        while true {
+            catalogRead = .reading
+            do {
+                let snapshot = try await appServerBackend.readSettings { [self] configuration in
+                    guard catalogRead == .reading else { throw CancellationError() }
+                    var pending = configuration
+                    if pending.modelProvider == currentSettingsSnapshot.modelProvider,
+                       pending.providerAuthentication == currentSettingsSnapshot.providerAuthentication {
+                        pending.catalogDefaultModel = currentSettingsSnapshot.catalogDefaultModel
+                        pending.catalogAccount = currentSettingsSnapshot.catalogAccount
+                    }
+                    pending.catalogState = .invalidated
+                    currentSettingsSnapshot = pending
+                    // Configuration is authoritative even while model/list is outstanding.
+                    attachedStore?.finishReviewSettingsReadback()
+                    if case .confirmed(let kind) = pending.catalogAccount { return kind }
+                    let kind = try await appServerBackend.readAuth()?.kind
+                    guard catalogRead == .reading else { throw CancellationError() }
+                    currentSettingsSnapshot.catalogAccount = .confirmed(kind)
+                    return kind
+                }
+                if catalogRead == .reading {
+                    currentSettingsSnapshot = snapshot
+                    return snapshot
+                }
+            } catch {
+                if catalogRead == .reading {
+                    currentSettingsSnapshot.catalogState = .failed(error.localizedDescription)
+                    throw error
+                }
+            }
+            if let message = currentSettingsSnapshot.modelCatalogErrorMessage {
+                throw CodexReviewAPI.Error.io(message)
+            }
+            try Task.checkCancellation()
+        }
     }
 
     func updateSettings(_ edits: [CodexReviewSettings.Edit]) async throws {
         guard activeRuntimeHandle != nil, let appServerBackend else {
             return
         }
-        switch try await appServerBackend.applySettings(edits) {
-        case .applied:
-            settingsSnapshot.apply(edits)
-        case .requiresRefresh:
-            settingsSnapshot = try await appServerBackend.readSettings()
+        let changesModel = edits.contains { if case .model = $0 { true } else { false } }
+        let refresh = changesModel ? attachedStore?.beginModelCatalogRefresh() : nil
+        defer {
+            if let refresh { attachedStore?.finishModelCatalogRefresh(refresh) }
+        }
+        let retryReadback = currentSettingsSnapshot.modelCatalogErrorMessage != nil
+        let status = try await appServerBackend.applySettings(edits)
+        if status == .applied {
+            currentSettingsSnapshot.apply(edits)
+        }
+        // Older servers do not notify clients when model eligibility changes.
+        if changesModel {
+            currentSettingsSnapshot.models.removeAll()
+        }
+        // A deletion can expose a lower-priority value even when Codex reports "ok".
+        if changesModel || status == .requiresRefresh || edits.contains(where: \.removesOverride) || retryReadback {
+            let uncertain = edits.filter { $0.removesOverride || status == .requiresRefresh }
+            let readsModel = uncertain.contains { if case .model = $0 { true } else { false } }
+            let readsDaybreak = uncertain.contains { if case .daybreak = $0 { true } else { false } }
+            let store = readsModel || readsDaybreak ? attachedStore : nil
+            store?.settingsService.beginReviewSettingsReadback(model: readsModel, daybreak: readsDaybreak)
+            defer { store?.finishReviewSettingsReadback() }
+            _ = try await refreshSettings()
         }
     }
 
@@ -1348,6 +1429,10 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             return
         }
         let expectedAuthenticationGeneration = primaryAuthenticationLifecycleGeneration
+        let refresh = attachedStore?.beginModelCatalogRefresh()
+        defer {
+            if let refresh { attachedStore?.finishModelCatalogRefresh(refresh) }
+        }
         do {
             guard let appServerBackend else {
                 auth.updatePhase(.signedOut)
@@ -1370,6 +1455,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             else {
                 return
             }
+            invalidateModelCatalog(errorMessage: error.localizedDescription)
             auth.updatePhase(.failed(message: error.localizedDescription))
         }
     }
@@ -1718,6 +1804,10 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             let primaryNotificationReplay = runtime.usesPrimaryRuntime
                 ? operation.receivePrimaryChatGPTLoginChallenge(loginID: challenge.id)
                 : nil
+            if primaryNotificationReplay?.success != true {
+                // Early notifications for other login IDs do not belong to this challenge.
+                finishPrimaryLoginCatalogRefresh(operation)
+            }
             if Task.isCancelled,
                let primaryNotificationReplay,
                primaryNotificationReplay.success == false
@@ -1923,6 +2013,18 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         }
     }
 
+    private func beginPrimaryLoginCatalogRefresh(_ operation: LiveAuthenticationOperation) {
+        // Login and model notifications can precede the authoritative account/read.
+        guard operation.primaryNotificationRouteGeneration != nil, operation.modelCatalogRefresh == nil else { return }
+        operation.modelCatalogRefresh = attachedStore?.beginModelCatalogRefresh()
+    }
+
+    private func finishPrimaryLoginCatalogRefresh(_ operation: LiveAuthenticationOperation) {
+        guard let refresh = operation.modelCatalogRefresh else { return }
+        operation.modelCatalogRefresh = nil
+        attachedStore?.finishModelCatalogRefresh(refresh)
+    }
+
     private func runAPIKeyAuthenticationSetup(
         operation: LiveAuthenticationOperation,
         scope: LiveAuthenticationOperation.ResourceScope,
@@ -1947,6 +2049,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             return
         }
 
+        beginPrimaryLoginCatalogRefresh(operation)
         logger.info("Starting API key login")
         var requestFailed = false
         do {
@@ -2098,6 +2201,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             let expectedRuntimeHandle = activeRuntimeHandle.flatMap { runtime in
                 scope.matchesOriginatingBackend(runtime.backend) ? runtime : nil
             }
+            beginPrimaryLoginCatalogRefresh(operation)
             let snapshot = try await loginBackend.completeLogin(.init(
                 challengeID: challenge.id,
                 callbackURL: callbackURL.absoluteString
@@ -2588,6 +2692,21 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         authSourceCodexHomeURL: URL? = nil,
         preparedAccount: PreparedAuthenticationAccount? = nil
     ) -> CodexAccount? {
+        let previousAccountKey = auth.selectedAccount?.accountKey
+        defer {
+            // Plans and program eligibility can change without changing the account key.
+            let activeKey = auth.selectedAccount?.accountKey
+            let clearedAccount = snapshot == nil && activeKey == nil && currentSettingsSnapshot.catalogAccount != .confirmed(nil)
+            let updatesActiveAccount = previousAccountKey != activeKey || clearedAccount
+                || (activeKey != nil && snapshot?.id == activeKey)
+            if updatesActiveAccount {
+                currentSettingsSnapshot.catalogDefaultModel = nil
+                currentSettingsSnapshot.catalogAccount = .confirmed(auth.selectedAccount?.kind)
+            }
+            if updatesActiveAccount || currentSettingsSnapshot.modelCatalogErrorMessage != nil {
+                invalidateModelCatalog()
+            }
+        }
         guard let preparedAccount = preparedAccount ?? Self.prepareActiveAccount(
             from: snapshot,
             persistedAccounts: auth.persistedAccounts
@@ -2727,6 +2846,15 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         }
         let notification = received.notification
         switch notification.method {
+        case "model/list/changed":
+            if let change = try? JSONDecoder().decode(AppServerModelListChangedNotification.self, from: notification.params),
+               change.modelProvider != currentSettingsSnapshot.modelProvider {
+                currentSettingsSnapshot.modelProvider = change.modelProvider
+                currentSettingsSnapshot.providerAuthentication = .unspecified
+                currentSettingsSnapshot.catalogAccount = .unresolved
+                currentSettingsSnapshot.catalogDefaultModel = nil
+            }
+            invalidateModelCatalog()
         case "account/login/completed":
             do {
                 let payload = try JSONDecoder().decode(
@@ -2750,6 +2878,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                        receipt: received.receipt
                    )
                 {
+                    if payload.success { beginPrimaryLoginCatalogRefresh(operation) }
                     return
                 }
                 guard let (operation, scope) = currentPrimaryAuthenticationRoute(
@@ -3202,6 +3331,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
                 guard operation.beginAuthenticationCommitPreparation(from: scope) else {
                     return
                 }
+                beginPrimaryLoginCatalogRefresh(operation)
             } else {
                 guard operation.beginTerminalFailure() else {
                     return
@@ -3506,6 +3636,10 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         {
             return
         }
+        let refresh = attachedStore?.beginModelCatalogRefresh()
+        defer {
+            if let refresh { attachedStore?.finishModelCatalogRefresh(refresh) }
+        }
         do {
             let snapshot = try await backend.readAuth()
             guard activeRuntimeHandle === expectedRuntimeHandle,
@@ -3566,6 +3700,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             {
                 return
             }
+            invalidateModelCatalog(errorMessage: error.localizedDescription)
             auth.updatePhase(.failed(message: error.localizedDescription))
         }
     }
@@ -3897,6 +4032,7 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
             primaryAuthenticationLifecycleGeneration += 1
         }
         activeAuthenticationOperation = nil
+        finishPrimaryLoginCatalogRefresh(operation)
     }
 
     private func retirePrimaryAuthenticationRoute(
@@ -4002,8 +4138,12 @@ private final class LiveCodexReviewStoreBackend: CodexReviewStoreBackend, MCPSer
         to account: CodexAccount
     ) {
         account.updateRateLimits(windows)
-        if let planType {
+        if let planType, planType != account.planType {
             account.updatePlanType(planType)
+            if attachedStore?.auth.selectedAccount === account {
+                currentSettingsSnapshot.catalogDefaultModel = nil
+                invalidateModelCatalog()
+            }
         }
         account.updateRateLimitFetchMetadata(fetchedAt: Date(), error: nil)
     }
@@ -4184,8 +4324,13 @@ private struct LoginRuntime: Sendable {
 
 private typealias ResolvedAppServerRuntimeFactory = @MainActor @Sendable (
     URL,
-    URL
+    URL,
+    @escaping AppServerCodexReviewBackend.ReviewCatalogLookup
 ) async throws -> AppServerRuntime
+
+private struct AppServerModelListChangedNotification: Decodable, Sendable {
+    let modelProvider: String
+}
 
 private struct AppServerAccountLoginCompletedNotification: Decodable, Equatable, Sendable {
     var error: String?

@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 package protocol CodexReviewSettingsBackend: AnyObject {
-    var initialSettingsSnapshot: CodexReviewSettings.Snapshot { get }
+    var currentSettingsSnapshot: CodexReviewSettings.Snapshot { get }
 
     func refreshSettings() async throws -> CodexReviewSettings.Snapshot
 
@@ -70,21 +70,34 @@ package final class CodexReviewSettingsService {
     }
 
     private enum SettingsIntent {
-        case refresh
+        case refresh(onlyIfInvalidated: Bool)
         case model(String?)
         case reasoningEffort(CodexReviewSettings.ReasoningEffort?)
         case serviceTier(CodexReviewSettings.ServiceTier?)
+        case daybreak(Bool?)
 
         var isRefresh: Bool {
             if case .refresh = self { true } else { false }
+        }
+
+        var needsModelCatalog: Bool {
+            switch self {
+            case .model(.some), .reasoningEffort(.some), .serviceTier(.some): true
+            case .refresh, .daybreak, .model(nil), .reasoningEffort(nil), .serviceTier(nil): false
+            }
         }
     }
 
     private struct QueuedIntent {
         let epoch: UInt64
         let intent: SettingsIntent
-        let requiresCatalogRevalidation: Bool
+        let deferred: Bool
+        let hadCatalogSelection: Bool
         let receipt: CodexReviewSettingsSubmissionReceipt
+
+        @MainActor func requiresCatalogRevalidation(in store: SettingsStore) -> Bool {
+            deferred && (hadCatalogSelection || store.effectiveModelItem != nil)
+        }
     }
 
     private enum RuntimeCutoverPhase {
@@ -238,6 +251,59 @@ package final class CodexReviewSettingsService {
     private var epochDrainWaiters: [UInt64: [CheckedContinuation<Void, Never>]] = [:]
     private var runtimeCommitOperation: RuntimeCommitOperation?
 
+    @MainActor
+    package final class ReviewSelection {
+        private var configuredModel: String?
+        private(set) var daybreak: Bool?
+        private var pendingModel: Bool
+        private var pendingDaybreak: Bool
+        var usesCatalogDefault: Bool { !pendingModel && configuredModel == nil }
+        var needsModelCatalog: Bool { configuredModel == nil || pendingDaybreak || daybreak != nil }
+
+        fileprivate init(
+            snapshot: CodexReviewSettings.Snapshot, pendingModel: Bool = false, pendingDaybreak: Bool = false
+        ) {
+            self.pendingModel = pendingModel
+            self.pendingDaybreak = pendingDaybreak
+            configuredModel = pendingModel ? nil : snapshot.configuredModel
+            daybreak = pendingDaybreak ? nil : snapshot.daybreak
+        }
+
+        fileprivate func resolve(_ snapshot: CodexReviewSettings.Snapshot) {
+            if pendingModel { configuredModel = snapshot.configuredModel }
+            if pendingDaybreak { daybreak = snapshot.daybreak }
+            pendingModel = false
+            pendingDaybreak = false
+        }
+
+        // Explicit selections belong to the accepted job. The catalog default
+        // belongs to the account that executes it.
+        func model(in snapshot: CodexReviewSettings.Snapshot) -> String? {
+            usesCatalogDefault ? snapshot.catalogDefaultModel : configuredModel
+        }
+    }
+
+    // Jobs accepted after an ambiguous write share its result, even when
+    // another edit is queued before they start running.
+    private var pendingReviewSelection: ReviewSelection?
+
+    package func beginReviewSettingsReadback(model: Bool, daybreak: Bool) {
+        pendingReviewSelection = ReviewSelection(
+            snapshot: backend.currentSettingsSnapshot, pendingModel: model, pendingDaybreak: daybreak
+        )
+    }
+
+    func finishReviewSettingsReadback() -> Bool {
+        guard let pendingReviewSelection else { return false }
+        pendingReviewSelection.resolve(backend.currentSettingsSnapshot)
+        self.pendingReviewSelection = nil
+        return true
+    }
+
+    var confirmedReviewSettings: ReviewSelection {
+        pendingReviewSelection ?? ReviewSelection(snapshot: backend.currentSettingsSnapshot)
+    }
+
     package var runtimeCutoverStatus: RuntimeCutoverStatus {
         cutoverPhase.status
     }
@@ -251,7 +317,8 @@ package final class CodexReviewSettingsService {
         lastPersistedSelection = .init(
             model: initialSnapshot.model,
             reasoningEffort: initialSnapshot.reasoningEffort,
-            serviceTier: initialSnapshot.serviceTier
+            serviceTier: initialSnapshot.serviceTier,
+            daybreak: initialSnapshot.daybreak
         )
     }
 
@@ -433,13 +500,7 @@ package final class CodexReviewSettingsService {
                 throw RuntimeCutoverError.settingsStoreUnavailable
             }
 
-            settingsStore.apply(snapshot: snapshot)
-            lastPersistedSelection = settingsStore.currentSelection()
-            replayQueuedSelectionIntents(
-                for: token.targetEpoch,
-                settingsStore: settingsStore
-            )
-            settingsStore.finishLoading(errorMessage: nil)
+            applyPersistedSnapshot(snapshot, to: settingsStore)
 
             while true {
                 if let error = await drainIntents(
@@ -522,7 +583,8 @@ package final class CodexReviewSettingsService {
             return .init(
                 epoch: deferredEpoch,
                 intent: queuedIntent.intent,
-                requiresCatalogRevalidation: queuedIntent.requiresCatalogRevalidation,
+                deferred: queuedIntent.deferred,
+                hadCatalogSelection: queuedIntent.hadCatalogSelection,
                 receipt: queuedIntent.receipt
             )
         }
@@ -546,8 +608,8 @@ package final class CodexReviewSettingsService {
         _ = await submitRefresh()
     }
 
-    package func submitRefresh() async -> CodexReviewSettingsSubmissionReceipt {
-        await submit(.refresh)
+    package func submitRefresh(onlyIfInvalidated: Bool = false) async -> CodexReviewSettingsSubmissionReceipt {
+        await submit(.refresh(onlyIfInvalidated: onlyIfInvalidated))
     }
 
     package func updateModel(_ model: String?) async {
@@ -582,6 +644,10 @@ package final class CodexReviewSettingsService {
         await submit(.serviceTier(serviceTier))
     }
 
+    package func submitDaybreak(_ enabled: Bool?) async -> CodexReviewSettingsSubmissionReceipt {
+        await submit(.daybreak(enabled))
+    }
+
     private func submit(_ intent: SettingsIntent) async -> CodexReviewSettingsSubmissionReceipt {
         let receipt = CodexReviewSettingsSubmissionReceipt()
         guard let settingsStore else {
@@ -591,12 +657,19 @@ package final class CodexReviewSettingsService {
 
         let epoch = cutoverPhase.admissionEpoch
         if intent.isRefresh == false {
-            applySelectionIntent(intent, to: settingsStore)
+            let selection = composedSelection(
+                from: [intent],
+                baseline: settingsStore.currentSelection(),
+                settingsStore: settingsStore
+            )
+            settingsStore.applyNormalizedSelection(selection, catalog: settingsStore.models)
         }
         queuedIntents.append(.init(
             epoch: epoch,
             intent: intent,
-            requiresCatalogRevalidation: cutoverPhase.status != .active,
+            deferred: cutoverPhase.status != .active || processingEpoch != nil,
+            hadCatalogSelection: settingsStore.effectiveModelItem != nil
+                || backend.currentSettingsSnapshot.catalogState != .current,
             receipt: receipt
         ))
 
@@ -632,7 +705,10 @@ package final class CodexReviewSettingsService {
         while cutoverPhase.permitsDispatch(for: epoch) {
             let refreshIntents = takeQueuedRefreshIntents(for: epoch)
             if refreshIntents.isEmpty == false {
-                if cutoverPhase.isDrainingSource(epoch) == false {
+                // A dependent settings write may already have handled a queued notification.
+                let requested = refreshIntents.contains { if case .refresh(false) = $0.intent { true } else { false } }
+                if !cutoverPhase.isDrainingSource(epoch),
+                   requested || backend.currentSettingsSnapshot.catalogState == .invalidated {
                     if let error = await performRefresh() {
                         if retainingFailedIntents {
                             queuedIntents.insert(contentsOf: refreshIntents, at: 0)
@@ -654,7 +730,9 @@ package final class CodexReviewSettingsService {
                 return nil
             }
             retainedSelectionIntents.append(contentsOf: selectionIntents)
-            if let error = await persistSelectionIntents(retainedSelectionIntents) {
+            // Only a runtime cutover needs to replay earlier overrides against a later model.
+            let edits = retainingFailedIntents ? retainedSelectionIntents : selectionIntents
+            if let error = await persistSelectionIntents(edits) {
                 if retainingFailedIntents {
                     queuedIntents.insert(contentsOf: retainedSelectionIntents, at: 0)
                     return error
@@ -681,12 +759,10 @@ package final class CodexReviewSettingsService {
         settingsStore.beginLoading()
         do {
             let snapshot = try await backend.refreshSettings()
-            settingsStore.apply(snapshot: snapshot)
-            lastPersistedSelection = settingsStore.currentSelection()
-            settingsStore.finishLoading(errorMessage: nil)
+            applyPersistedSnapshot(snapshot, to: settingsStore)
             return nil
         } catch {
-            settingsStore.finishLoading(errorMessage: error.localizedDescription)
+            applyPersistedSnapshot(backend.currentSettingsSnapshot, to: settingsStore, failure: error)
             return error
         }
     }
@@ -696,9 +772,44 @@ package final class CodexReviewSettingsService {
             return RuntimeCutoverError.settingsStoreUnavailable
         }
 
+        // Model changes and their dependent overrides are atomic. For independent
+        // edits, each readback determines the options available to the next write.
+        let options = [
+            intents.last { if case .reasoningEffort = $0.intent { true } else { false } },
+            intents.last { if case .serviceTier = $0.intent { true } else { false } },
+            intents.last { if case .daybreak = $0.intent { true } else { false } },
+        ].compactMap { $0 }
+        if let model = intents.last(where: { if case .model = $0.intent { true } else { false } }),
+           case .model(let requested) = model.intent, requested != lastPersistedSelection.model {
+            return await persistSelectionBatch([model] + options, to: settingsStore)
+        }
+        var failures: [any Error] = []
+        for option in options {
+            if let error = await persistSelectionBatch([option], to: settingsStore) {
+                failures.append(error)
+            }
+        }
+        guard let firstFailure = failures.first else { return nil }
+        let failure: any Error = failures.count == 1 ? firstFailure
+            : CodexReviewAPI.Error.io(failures.map(\.localizedDescription).joined(separator: "\n"))
+        settingsStore.finishLoading(errorMessage: failure.localizedDescription)
+        return failure
+    }
+
+    private func persistSelectionBatch(
+        _ intents: [QueuedIntent],
+        to settingsStore: SettingsStore
+    ) async -> (any Error)? {
+        // A confirmed model write can outlive a failed readback. Resolve dependent
+        // edits against a fresh catalog while still allowing global preferences.
+        let needsRefresh = backend.currentSettingsSnapshot.catalogState != .current
+            && backend.currentSettingsSnapshot.models.isEmpty
+            && intents.contains { $0.intent.needsModelCatalog }
+        var failure = needsRefresh ? await performRefresh() : nil
         let previous = lastPersistedSelection
         let candidate = composedSelection(
-            from: intents,
+            from: intents.compactMap { failure != nil && $0.intent.needsModelCatalog ? nil : $0.intent },
+            revalidate: needsRefresh || intents.contains { $0.requiresCatalogRevalidation(in: settingsStore) },
             baseline: previous,
             settingsStore: settingsStore
         )
@@ -713,65 +824,30 @@ package final class CodexReviewSettingsService {
         if previous.serviceTier != candidate.serviceTier {
             edits.append(.serviceTier(candidate.serviceTier))
         }
-
-        // A model change and its dependent overrides must reach Codex in one write.
-        let batches = previous.model != candidate.model ? [edits] : edits.map { [$0] }
-        var persisted = settingsStore.snapshot(selection: previous)
-        for batch in batches {
-            settingsStore.beginLoading()
-            do {
-                try await backend.updateSettings(batch)
-                persisted.apply(batch)
-                lastPersistedSelection = .init(
-                    model: persisted.model,
-                    reasoningEffort: persisted.reasoningEffort,
-                    serviceTier: persisted.serviceTier
-                )
-                settingsStore.finishLoading(errorMessage: nil)
-            } catch {
-                settingsStore.apply(snapshot: persisted)
-                settingsStore.finishLoading(errorMessage: error.localizedDescription)
-                return error
-            }
+        if previous.daybreak != candidate.daybreak {
+            edits.append(.daybreak(candidate.daybreak))
         }
-        return nil
+
+        guard !edits.isEmpty else { return failure }
+        settingsStore.beginLoading()
+        do {
+            try await backend.updateSettings(edits)
+        } catch {
+            failure = error
+        }
+        applyPersistedSnapshot(backend.currentSettingsSnapshot, to: settingsStore, failure: failure)
+        return failure
     }
 
-    private func applySelectionIntent(
-        _ intent: SettingsIntent,
-        to settingsStore: SettingsStore
+    private func applyPersistedSnapshot(
+        _ snapshot: CodexReviewSettings.Snapshot,
+        to settingsStore: SettingsStore,
+        failure: (any Error)? = nil
     ) {
-        let current = settingsStore.currentSelection()
-        let normalized: SettingsStore.Selection
-        switch intent {
-        case .refresh:
-            return
-        case .model(let model):
-            normalized = settingsStore.normalizeSelection(
-                model: model,
-                reasoningEffort: current.reasoningEffort,
-                serviceTier: current.serviceTier,
-                catalog: settingsStore.models,
-                clearIncompatibleOverrides: true
-            )
-        case .reasoningEffort(let reasoningEffort):
-            normalized = settingsStore.normalizeSelection(
-                model: current.model,
-                reasoningEffort: reasoningEffort,
-                serviceTier: current.serviceTier,
-                catalog: settingsStore.models,
-                clearIncompatibleOverrides: false
-            )
-        case .serviceTier(let serviceTier):
-            normalized = settingsStore.normalizeSelection(
-                model: current.model,
-                reasoningEffort: current.reasoningEffort,
-                serviceTier: serviceTier,
-                catalog: settingsStore.models,
-                clearIncompatibleOverrides: false
-            )
-        }
-        settingsStore.applyNormalizedSelection(normalized, catalog: settingsStore.models)
+        settingsStore.apply(snapshot: snapshot)
+        lastPersistedSelection = settingsStore.currentSelection()
+        replayQueuedSelectionIntents(for: cutoverPhase.admissionEpoch, settingsStore: settingsStore)
+        settingsStore.finishLoading(errorMessage: failure?.localizedDescription ?? snapshot.modelCatalogErrorMessage)
     }
 
     private func replayQueuedSelectionIntents(
@@ -785,7 +861,8 @@ package final class CodexReviewSettingsService {
             return
         }
         let selection = composedSelection(
-            from: intents,
+            from: intents.map(\.intent),
+            revalidate: intents.contains { $0.requiresCatalogRevalidation(in: settingsStore) },
             baseline: lastPersistedSelection,
             settingsStore: settingsStore
         )
@@ -793,39 +870,47 @@ package final class CodexReviewSettingsService {
     }
 
     private func composedSelection(
-        from intents: [QueuedIntent],
+        from intents: [SettingsIntent],
+        revalidate: Bool = false,
         baseline: SettingsStore.Selection,
         settingsStore: SettingsStore
     ) -> SettingsStore.Selection {
-        var model = baseline.model
-        var reasoningEffort = baseline.reasoningEffort
-        var serviceTier = baseline.serviceTier
-        var hasModelIntent = false
-        var requiresCatalogRevalidation = false
-
-        for queuedIntent in intents {
-            requiresCatalogRevalidation = requiresCatalogRevalidation
-                || queuedIntent.requiresCatalogRevalidation
-            switch queuedIntent.intent {
+        var selection = baseline
+        for intent in intents {
+            switch intent {
             case .refresh:
                 break
             case .model(let value):
-                model = value
-                hasModelIntent = true
+                selection.model = value
             case .reasoningEffort(let value):
-                reasoningEffort = value
+                selection.reasoningEffort = value
             case .serviceTier(let value):
-                serviceTier = value
+                selection.serviceTier = value
+            case .daybreak(let value):
+                selection.daybreak = value
             }
         }
 
-        return settingsStore.normalizeSelection(
-            model: model,
-            reasoningEffort: reasoningEffort,
-            serviceTier: serviceTier,
+        // A model change affects both overrides. Deferred edits to individual
+        // options must leave other persisted preferences intact.
+        let modelChanged = selection.model != baseline.model
+        var result = settingsStore.normalizeSelection(
+            selection,
             catalog: settingsStore.models,
-            clearIncompatibleOverrides: hasModelIntent || requiresCatalogRevalidation
+            baseline: baseline,
+            revalidate: revalidate
         )
+        // If the intended switch was rejected, an unsupported queued choice
+        // is not a request to remove the original model's override.
+        if !modelChanged, revalidate, cutoverPhase.status == .active || cutoverPhase.status == .draining {
+            if selection.reasoningEffort != nil, result.reasoningEffort == nil {
+                result.reasoningEffort = baseline.reasoningEffort
+            }
+            if selection.serviceTier != nil, result.serviceTier == nil {
+                result.serviceTier = baseline.serviceTier
+            }
+        }
+        return result
     }
 
     private func takeQueuedRefreshIntents(for epoch: UInt64) -> [QueuedIntent] {
