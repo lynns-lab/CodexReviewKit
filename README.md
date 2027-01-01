@@ -1,8 +1,8 @@
 # CodexReviewKit
 
 CodexReviewMonitor runs Codex reviews on your Mac. Start a review from Codex or
-Claude Code through MCP and read its findings in the app. You'll need macOS 26
-or newer and the Codex CLI.
+Claude Code through MCP and read its findings in the app. You'll need a Mac
+with Apple silicon running macOS 27 or later and the Codex CLI.
 
 ## Quick start
 

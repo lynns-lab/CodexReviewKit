@@ -58,36 +58,17 @@ struct PlaceholderView: View {
         ScrollView(.vertical) {
             ContentUnavailableView {
                 Text(content.title)
-                    .contentUnavailableTextTitleStyle()
+                    .textScale(.default)
                     .accessibilityIdentifier(content.titleAccessibilityIdentifier)
             } description: {
                 Text(content.description)
-                    .contentUnavailableTextDescriptionStyle()
+                    .textScale(.secondary)
                     .accessibilityIdentifier(content.descriptionAccessibilityIdentifier)
             }
         }
         .scrollBounceBehavior(.basedOnSize)
         .defaultScrollAnchor(.center)
         .ignoresSafeArea(.all,edges: .vertical)
-    }
-}
-private extension View {
-    @ViewBuilder
-    func contentUnavailableTextTitleStyle() -> some View {
-        if #available(macOS 27.0, *) {
-            textScale(.default)
-        } else {
-            textScale(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    func contentUnavailableTextDescriptionStyle() -> some View {
-        if #available(macOS 27.0, *) {
-            textScale(.secondary)
-        } else {
-            textScale(.default)
-        }
     }
 }
 
