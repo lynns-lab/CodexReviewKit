@@ -173,16 +173,16 @@ struct StatusView: View {
 
     @ViewBuilder
     var daybreakPicker: some View {
-        if let model = settings.effectiveModelItem,
-           model.daybreakProgram != nil || (settings.selectedDaybreak != nil && !model.supportedCyberAccessPrograms.isEmpty) {
+        let model = settings.effectiveModelItem
+        if model?.daybreakProgram != nil || settings.selectedDaybreak != nil {
             Picker("Daybreak", selection: daybreakSelection) {
                 Text("Automatic").tag(Bool?.none)
-                if model.daybreakProgram != nil && model.supportedCyberAccessPrograms.contains(.standard) {
+                if let model, model.daybreakProgram != nil, model.supportedCyberAccessPrograms.contains(.standard) {
                     Text("Standard").tag(false)
                 } else if settings.selectedDaybreak == false {
-                    Text(model.requiresDaybreak ? "Standard (Unavailable)" : "Standard").tag(false).selectionDisabled()
+                    Text(model?.requiresDaybreak == true ? "Standard (Unavailable)" : "Standard").tag(false).selectionDisabled()
                 }
-                if let program = model.daybreakProgram {
+                if let program = model?.daybreakProgram {
                     Text(program == .daybreakBlue ? "Daybreak Blue" : "Daybreak Red").tag(true)
                 } else if settings.selectedDaybreak == true {
                     Text("Daybreak (When Available)").tag(true).selectionDisabled()
@@ -317,7 +317,7 @@ struct StatusView: View {
                 store.serverState != .running
                     || settings.isLoading
                     || store.isRefreshingModelCatalog
-                    || settings.displayedModels.isEmpty
+                    || (settings.displayedModels.isEmpty && settings.selectedDaybreak == nil)
             )
             if store.serverState == .running, let message = settings.lastErrorMessage {
                 Button("Reload Review Settings", systemImage: "exclamationmark.triangle") {
