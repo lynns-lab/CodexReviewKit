@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
     name: "CodexReviewKitProductConsumer",
     platforms: [
-        .macOS(.v26),
+        .macOS(.v27),
     ],
     dependencies: [
         .package(name: "CodexReviewKit", path: "../.."),
