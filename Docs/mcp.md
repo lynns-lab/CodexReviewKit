@@ -5,14 +5,18 @@ at `http://localhost:9417/mcp`. Send requests with `POST`. Use `server/discover`
 to check capabilities or call a method directly. Clients that require
 `initialize` must switch to the new protocol.
 
-Follow the [client setup](../README.md#quick-start) to generate a review key.
-Send `Authorization: Bearer <UUID>` on each tool call. The client chooses
-the key. It separates live jobs by registration. Any local caller can
-generate a new key and start its own jobs, so keep the listener on loopback.
-Discovery and help resources are public.
-
 The default `localhost` listener accepts both IPv4 and IPv6 loopback
-connections on the same port when both families are available.
+connections on the same port when both families are available. When
+ReviewMonitor listens only on loopback, you can omit `Authorization`.
+Any client on the Mac that omits the header can list, read, wait for, and
+cancel jobs started without a key. See the [client setup](../README.md#quick-start).
+
+To keep a registration's jobs separate, generate a UUID once with `uuidgen`
+and send `Authorization: Bearer <UUID>` on every tool call. Only clients
+using that key can access those jobs through MCP. Keep the key private.
+Listeners on other addresses, including `0.0.0.0`, require a key. Keep the
+listener on loopback because anyone who can reach it can choose a new key
+and start reviews. Discovery and help resources are public.
 
 When the client supplies a progress token and accepts SSE, ReviewMonitor
 sends progress events while starting, waiting for, or cancelling a review.
@@ -24,11 +28,11 @@ snapshot reports `running` with the summary `Saving review history.`.
 
 Closing the sending side or pipelining another request on the same connection
 returns the current snapshot early. The review continues. To stop it, call `review_cancel`.
-If ReviewMonitor exits before saving a terminal result, reconnect with the
-same key after relaunch and call `review_list` or `review_await`. The job
-reports `failed` with interruption cause `previousProcessExit`. Start a new
-review to inspect the current checkout. Other saved jobs remain private to
-the app.
+If ReviewMonitor exits before saving a terminal result, reconnect after
+relaunch and call `review_list` or `review_await`. Use the same key if you
+started the review with one. The job reports `failed` with interruption
+cause `previousProcessExit`. Start a new review to inspect the current
+checkout. Other saved jobs remain private to the app.
 
 ## Tools
 
@@ -70,8 +74,9 @@ to see cleanup failures.
 
 ### `review_list`
 
-List jobs started with the same review key in this process, plus retained
-jobs interrupted by a previous process exit.
+List jobs started in this process with the same key, or without a key if
+you omit the header. The list also includes matching jobs interrupted by a
+previous process exit.
 
 | Optional argument | Meaning |
 | --- | --- |

@@ -11,15 +11,16 @@ with Apple silicon running macOS 27 or later and the Codex CLI.
    Open the DMG, drag `CodexReviewMonitor.app` to Applications, and launch it.
 2. Sign in with ChatGPT, or choose **Sign in another way** to use an API key.
    ReviewMonitor uses `~/.codex_review` as its default Codex home.
-3. Configure a client that supports MCP `2026-07-28`. Generate a separate
-   review key for each registration. Anyone with the same key can read and
-   cancel its live jobs. Keep the key private.
+3. Configure a client that supports MCP `2026-07-28`. The default `localhost`
+   listener needs no review key. Local clients without a key can read and
+   cancel each other's live jobs. Existing registrations with a key keep
+   their jobs separate.
 
    **Codex CLI**
 
-   Run `uuidgen` and replace `<UUID>` below with its output. Merge these
-   settings into `~/.codex/config.toml`. If you already registered the URL,
-   update the existing entry. Codex CLI 0.178.0 needs the feature flag.
+   Merge these settings into `~/.codex/config.toml`. If you already registered
+   the URL, update the existing entry. Enable the feature flag for clients
+   that still use the older MCP handshake.
 
    ```toml
    [features]
@@ -27,23 +28,20 @@ with Apple silicon running macOS 27 or later and the Codex CLI.
 
    [mcp_servers.codex_review]
    url = "http://localhost:9417/mcp"
-   http_headers = { Authorization = "Bearer <UUID>" }
    startup_timeout_sec = 1200.0
    tool_timeout_sec = 1200.0
    ```
 
    **Claude Code**
 
-   If you registered the old URL, remove the existing entry with
-   `claude mcp remove codex_review` first.
+   If you already registered this URL, skip this command.
 
    ```bash
-   claude mcp add --transport http codex_review http://localhost:9417/mcp \
-     --header "Authorization: Bearer $(uuidgen)"
+   claude mcp add --transport http codex_review http://localhost:9417/mcp
    ```
 
 4. Restart the client, keep ReviewMonitor running, and ask for a review.
-   If a connection drops, use `review_list` with the same registration to
+   If a connection drops, use `review_list` with the same settings to
    find the job and `review_await` to continue waiting. If the app restarted
    and the job reports `previousProcessExit`, start a new review.
 

@@ -409,15 +409,22 @@ package actor CodexReviewMCPHTTPServer {
             .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 1)
             .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
 
-        let server = await CodexReviewMCP.makeServer(
-            adapter: adapter,
-            boundedReviewWaitDuration: configuration.boundedReviewWaitDuration,
-            networkResources: networkResources
-        )
+        let server = CodexReviewMCP.makeServer()
         var listeners: [any Channel] = []
         do {
             try Task.checkCancellation()
             try await Self.bind(bootstrap, configuration: configuration, listeners: &listeners)
+            let isLoopbackOnly = listeners.allSatisfy { listener in
+                guard let address = listener.localAddress?.ipAddress else { return false }
+                return address.hasPrefix("127.") || address == "::1"
+            }
+            await CodexReviewMCP.registerHandlers(
+                on: server,
+                adapter: adapter,
+                isLoopbackOnly: isLoopbackOnly,
+                boundedReviewWaitDuration: configuration.boundedReviewWaitDuration,
+                networkResources: networkResources
+            )
             await startCompletionGate.waitIfNeeded()
             try Task.checkCancellation()
             let actualPort = listeners.first?.localAddress?.port

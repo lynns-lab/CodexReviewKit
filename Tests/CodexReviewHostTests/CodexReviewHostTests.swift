@@ -7950,7 +7950,6 @@ private func startMCPReview(endpoint: URL) async throws -> String {
     request.setValue("2026-07-28", forHTTPHeaderField: "MCP-Protocol-Version")
     request.setValue("tools/call", forHTTPHeaderField: "Mcp-Method")
     request.setValue("review_start", forHTTPHeaderField: "Mcp-Name")
-    request.setValue("Bearer \(UUID().uuidString)", forHTTPHeaderField: "Authorization")
     request.httpBody = try JSONSerialization.data(withJSONObject: [
         "jsonrpc": "2.0",
         "id": 1,
