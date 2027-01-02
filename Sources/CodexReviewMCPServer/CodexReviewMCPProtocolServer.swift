@@ -11,30 +11,40 @@ extension CodexReviewMCP {
         Data(SHA256.hash(data: Data(key.uuidString.utf8))).base64EncodedString()
     }
 
-    private static func ownerID(for request: HTTPRequest?) throws -> String {
+    private static func ownerID(for request: HTTPRequest?, isLoopbackOnly: Bool) throws -> String {
         let credentials = request?.value(forHeader: HTTPHeaderName.authorization)?.split(separator: " ")
+        if credentials == nil, isLoopbackOnly {
+            // Keep the same owner across reconnects and restarts, separate from every key digest.
+            return "localhost"
+        }
         guard let credentials, credentials.count == 2,
               credentials[0].lowercased() == "bearer",
               let key = UUID(uuidString: String(credentials[1])) else {
             throw MCPProtocolServerError.invalidArgument(
-                "Configure a unique review key with Authorization: Bearer <UUID>."
+                isLoopbackOnly
+                    ? "Remove the Authorization header or use Authorization: Bearer <UUID>."
+                    : "Configure a unique review key with Authorization: Bearer <UUID>."
             )
         }
         return ownerID(for: key)
     }
 
-    @MainActor
-    static func makeServer(
-        adapter: CodexReviewMCPServer,
-        boundedReviewWaitDuration: Duration,
-        networkResources: MCPHTTPNetworkResourceOwner
-    ) async -> Server {
-        let server = Server(
+    static func makeServer() -> Server {
+        Server(
             name: "codex_review",
             version: "0.1.0",
             configuration: .init(protocolVersions: Version.stateless)
         )
+    }
 
+    @MainActor
+    static func registerHandlers(
+        on server: Server,
+        adapter: CodexReviewMCPServer,
+        isLoopbackOnly: Bool,
+        boundedReviewWaitDuration: Duration,
+        networkResources: MCPHTTPNetworkResourceOwner
+    ) async {
         for name in Tool.allCases {
             let tool = MCP.Tool(
                 name: name.rawValue,
@@ -50,7 +60,7 @@ extension CodexReviewMCP {
                 let request = try toolRequest(
                     tool: name,
                     arguments: arguments,
-                    sessionID: ownerID(for: context.httpRequest),
+                    sessionID: ownerID(for: context.httpRequest, isLoopbackOnly: isLoopbackOnly),
                     boundedReviewWaitDuration: streamsProgress
                         ? boundedReviewWaitDuration : min(boundedReviewWaitDuration, .seconds(30))
                 )
@@ -81,7 +91,6 @@ extension CodexReviewMCP {
         await server.setHandler(for: ListResourceTemplates.self) { _, _ in
             .init(templates: helpResourceTemplates)
         }
-        return server
     }
 }
 

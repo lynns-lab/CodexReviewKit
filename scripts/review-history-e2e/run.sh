@@ -297,7 +297,6 @@ mcp_post() {
     --header 'Accept: text/event-stream, application/json'
     --header 'MCP-Protocol-Version: 2026-07-28'
     --header "Mcp-Method: $method"
-    --header "Authorization: Bearer $review_key"
     --data-binary "@$response_prefix.request.json"
   )
 
@@ -568,7 +567,6 @@ endpoint="$(/usr/bin/jq -r '.serverURL' "$live_diagnostics_path")"
   ($endpoint | test("^http://(localhost|127\\.0\\.0\\.1):" + ($port | tostring) + "/mcp$"))
 ' | /usr/bin/jq -e . >/dev/null || die "app published an unexpected MCP endpoint: $endpoint"
 
-review_key="$(/usr/bin/uuidgen)"
 /usr/bin/jq -n '{jsonrpc: "2.0", id: 1, method: "server/discover"}' \
   >"$artifacts_dir/discover.request.json"
 mcp_post \
