@@ -18,6 +18,20 @@
       "blur-material" : 0.3,
       "layers" : [
         {
+          "fill-specializations" : [
+            {
+              "value" : "automatic"
+            },
+            {
+              "appearance" : "dark",
+              "value" : {
+                "linear-gradient" : [
+                  "display-p3:0.29000,0.64300,1.00000,1.00000",
+                  "srgb:0.14900,0.45100,1.00000,1.00000"
+                ]
+              }
+            }
+          ],
           "glass" : true,
           "hidden" : false,
           "image-name" : "review-badge.svg",
